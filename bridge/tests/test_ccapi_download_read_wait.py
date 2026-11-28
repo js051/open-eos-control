@@ -7,12 +7,35 @@ import subprocess
 import threading
 import time
 from contextlib import closing
+from http.client import HTTPResponse, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from open_eos_bridge.ccapi import UrllibCcapiTransport, _CancellableSocketReader
+from open_eos_bridge.ccapi import UrllibCcapiTransport, _CancellableSocketReader, _CcapiDownloadAbort
 from open_eos_bridge.media_cancellation import MediaCancellation
+
+
+def test_https_proxy_setup_keeps_standard_reader_until_connected(monkeypatch):
+    monkeypatch.setattr("open_eos_bridge.ccapi._POLL_DOWNLOAD_READS", True)
+    owner = _CcapiDownloadAbort(MediaCancellation())
+    _, handler = owner.handlers()
+    monkeypatch.setattr(handler, "do_open", lambda connection, *args, **kwargs: connection)
+    connection = handler.https_open(None)("localhost", timeout=3)
+    sock, peer = socket.socketpair()
+    with sock, peer:
+        def establish(proxy_connection):
+            # HTTPSConnection.connect() parses the proxy CONNECT response before TLS.
+            assert proxy_connection.response_class is HTTPResponse
+            proxy_connection.sock = sock
+
+        monkeypatch.setattr(HTTPSConnection, "connect", establish)
+        try:
+            connection.connect()
+            assert connection.response_class is not HTTPResponse
+        finally:
+            connection.close()
+            owner.release()
 
 
 def test_download_reader_preserves_idle_timeout():

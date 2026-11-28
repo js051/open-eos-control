@@ -806,21 +806,22 @@ class _CcapiDownloadAbort:
                 # Keep urllib's socket-file reference alive after it closes the connection.
                 self.fp = BufferedReader(_CancellableSocketReader(sock, self.fp, owner.cancellation))
 
-        class DownloadHTTPConnection(HTTPConnection):
-            response_class = DownloadResponse if _POLL_DOWNLOAD_READS else HTTPResponse
+        def connected(connection: HTTPConnection) -> None:
+            assert connection.sock is not None
+            owner.watch(connection.sock)
+            if _POLL_DOWNLOAD_READS:
+                # CONNECT responses and the TLS handshake keep their original socket timeout.
+                connection.response_class = DownloadResponse
 
+        class DownloadHTTPConnection(HTTPConnection):
             def connect(self) -> None:
                 super().connect()
-                assert self.sock is not None
-                owner.watch(self.sock)
+                connected(self)
 
         class DownloadHTTPSConnection(HTTPSConnection):
-            response_class = DownloadResponse if _POLL_DOWNLOAD_READS else HTTPResponse
-
             def connect(self) -> None:
                 super().connect()
-                assert self.sock is not None
-                owner.watch(self.sock)
+                connected(self)
 
         class DownloadHTTPHandler(HTTPHandler):
             def http_open(self, req):
