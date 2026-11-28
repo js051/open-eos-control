@@ -36,3 +36,9 @@ HTTPS／proxy／跨 origin 授權轉送沒有新增真網路測試；授權轉�
 - `bridge/open_eos_bridge/ccapi.py`: `a5752ed0026f4460aa3beadc71d32f2927f945c444673184598b32912c17a44d`
 - `bridge/tests/test_ccapi_cancel_transport.py`: `7b7691cb0290cb79fe9dba18acb83a74e7f3480a3a6b176ed7846bdd1523fe1e`
 - `bridge/tests/test_ccapi_download_disconnect.py`: `c7bb4f5ebca4924241323691a1ea479306660e6ca9fddb2979046ce9abb0bfb7`
+
+## 2026-11-29 Windows 補驗
+
+Windows 的原檔請求已收到取消，socket shutdown 也已返回，worker 卻仍等在 HTTP 標頭讀取。舊版 12 個 loopback 停滯案例未通過；普通 GET 的 headers 案在 Pillow 11 環境同樣失敗，並非只能在升級影像依賴後重現。
+
+Windows 現在由持有 response 的 worker 每次至多等待 100 ms 即檢查取消，正常慢速傳輸仍使用原有的閒置逾時。重試的是同一個 socket 的讀取等待，不重送 GET、不丟棄已緩衝的半行標頭或半份內容。其他平台保留原讀取路徑。12 個取消與重新下載案例在 Windows 全過，另以分段 HTTP、受信任測試憑證的 HTTPS 和真正閒置逾時驗證。這是 loopback 證據，不是 R6 III、代理伺服器或 TLS 握手階段可立即取消的聲明。

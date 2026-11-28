@@ -6,6 +6,7 @@ import mimetypes
 import re
 import socket
 import ssl
+import sys
 import threading
 import time
 from collections import deque
@@ -14,7 +15,8 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import format_datetime, parsedate_to_datetime
-from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from http.client import HTTPConnection, HTTPException, HTTPResponse, HTTPSConnection
+from io import BufferedReader, RawIOBase
 from pathlib import Path
 from typing import BinaryIO, Protocol
 from urllib.error import HTTPError, URLError
@@ -75,6 +77,7 @@ from .rtp import (
 from .shooting_settings import exact_setting, observation, require_requested_value, responded, valid_key, valid_string
 
 ENGINE_NAME = "ccapi"
+_POLL_DOWNLOAD_READS = sys.platform == "win32"
 ENGINE_VERSION = "CCAPI HTTP"
 MAX_JSON_BYTES = 2 * 1024 * 1024
 MAX_ERROR_BYTES = 2_000
@@ -714,11 +717,49 @@ class _NoCcapiRedirect(HTTPRedirectHandler):
         return None
 
 
+class _CancellableSocketReader(RawIOBase):
+    """Read one Windows download socket without waiting a full idle timeout to cancel."""
+
+    def __init__(self, sock: socket.socket, lease: BinaryIO, cancellation: MediaCancellation) -> None:
+        self._socket = sock
+        self._lease = lease
+        self._cancellation = cancellation
+        self._timeout = sock.gettimeout()
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        if not len(buffer):
+            return 0
+        deadline = None if self._timeout is None else time.monotonic() + self._timeout
+        while True:
+            self._cancellation.check()
+            interval = 0.1 if deadline is None else min(0.1, deadline - time.monotonic())
+            if interval <= 0:
+                raise TimeoutError("timed out")
+            if self._socket.gettimeout() != interval:
+                self._socket.settimeout(interval)
+            try:
+                return self._socket.recv_into(buffer)
+            except TimeoutError as error:
+                if error.errno is not None:
+                    raise
+                # Retry the raw receive, never a timed-out buffered makefile or the HTTP GET.
+                continue
+
+    def close(self) -> None:
+        try:
+            self._lease.close()
+        finally:
+            super().close()
+
+
 class _CcapiDownloadAbort:
     """Own sockets for one request, including its redirects, never the session.
 
-    shutdown wakes a blocked buffered read without acquiring its buffer lock.
-    Closing the HTTPResponse is left to the worker that owns that read.
+    On Windows shutdown alone may not wake a pending recv. Only the download
+    worker reads or closes the HTTPResponse and its buffer.
     """
 
     def __init__(self, cancellation: MediaCancellation) -> None:
@@ -759,13 +800,23 @@ class _CcapiDownloadAbort:
     def handlers(self) -> tuple[HTTPHandler, HTTPSHandler]:
         owner = self
 
+        class DownloadResponse(HTTPResponse):
+            def __init__(self, sock, *args, **kwargs):
+                super().__init__(sock, *args, **kwargs)
+                # Keep urllib's socket-file reference alive after it closes the connection.
+                self.fp = BufferedReader(_CancellableSocketReader(sock, self.fp, owner.cancellation))
+
         class DownloadHTTPConnection(HTTPConnection):
+            response_class = DownloadResponse if _POLL_DOWNLOAD_READS else HTTPResponse
+
             def connect(self) -> None:
                 super().connect()
                 assert self.sock is not None
                 owner.watch(self.sock)
 
         class DownloadHTTPSConnection(HTTPSConnection):
+            response_class = DownloadResponse if _POLL_DOWNLOAD_READS else HTTPResponse
+
             def connect(self) -> None:
                 super().connect()
                 assert self.sock is not None
