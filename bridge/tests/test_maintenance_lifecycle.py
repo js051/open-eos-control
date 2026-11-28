@@ -226,7 +226,7 @@ def test_gphoto_reference_ends_after_verified_clock_read():
     ({'content-length': '2', 'transfer-encoding': 'chunked'}, b'{}', 200),
     ({'content-range': 'bytes 0-1/2'}, b'{}', 200),
     ({'content-encoding': 'gzip'}, b'{}', 200),
-    ({}, b'x' * 65537, 200),
+    pytest.param({}, b'x' * 65537, 200, id='oversized-body'),
     ({}, b'{}', 206),
     ({}, b'{}', 202),
 ])

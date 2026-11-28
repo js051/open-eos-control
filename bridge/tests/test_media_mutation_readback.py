@@ -40,7 +40,7 @@ MODELS = (
     (MediaArchiveUpdate, "enabled", "archived"),
 )
 CONTRACT = json.loads(
-    (Path(__file__).parents[2] / "contracts/media-mutation/v1/media-mutation-vectors.json").read_text(),
+    (Path(__file__).parents[2] / "contracts/media-mutation/v1/media-mutation-vectors.json").read_text(encoding="utf-8"),
 )
 NORMALIZED_FIELDS = {"rating": "rating", "rotation": "rotationDegrees",
                      "protection": "protected", "archive": "archived"}
