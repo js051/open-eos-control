@@ -87,7 +87,7 @@ Use the IP and port shown by the camera CCAPI setup screen when testing with a r
 
 On Android, direct-camera HTTP and RTP use the Wi-Fi `Network` that can route to the camera instead of binding the whole app process. Mobile data can stay enabled for other internet traffic. Refresh in Debug re-reads the selected camera route, its current availability, cellular validation, system-default transport and system-default validation; `wifiCellularCoexistence=true` means the bound camera Wi-Fi is still present while Android currently has a validated cellular default network. The app does not claim coexistence from radio availability alone, and connection fails clearly when no Wi-Fi route reaches the camera.
 
-HTTPS uses Android's normal certificate validation. The app no longer accepts arbitrary self-signed certificates. Use HTTP on the isolated camera network or install a trusted certificate when the camera cannot present a system-trusted HTTPS certificate.
+When connecting directly to a camera over HTTPS, the Android app requires a certificate trusted by the system and valid for the address you enter. Installing the camera's self-signed certificate in the phone's user credential store does not make this app trust it. If the camera also offers HTTP, use its advertised HTTP address only on an isolated camera network. If it offers only HTTPS with a self-signed certificate, this version cannot connect directly; there is no per-camera trust setting. See the [EOS R5 Mark II report](https://github.com/js051/open-eos-control/issues/243) and [Android's certificate trust defaults](https://developer.android.com/privacy-and-security/security-config#CustomTrust).
 
 For Android Emulator plus local simulator:
 

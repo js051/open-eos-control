@@ -87,7 +87,7 @@ https://192.168.1.2:443
 
 Android 直連相機時，只會把相機 HTTP 與 RTP 流量綁定到可達相機的 Wi-Fi `Network`，不會綁定整個 App process，因此行動數據可繼續提供其他網路流量。在 Debug 按 Refresh 會重新讀取相機 route、相機網路是否仍存在、行動網路驗證狀態、系統預設 transport 與預設網路驗證狀態；只有相機流量確實綁定仍存在的 Wi-Fi，且 Android 當下以已驗證的行動網路作為預設網路時，才會顯示 `wifiCellularCoexistence=true`。App 不會只因行動數據 radio 存在就宣稱已可共存；若沒有任何 Wi-Fi route 能到達相機，連線會顯示明確錯誤。
 
-HTTPS 會使用 Android 正常的憑證驗證，不再接受任意自簽憑證。若相機無法提供系統信任的 HTTPS 憑證，請在隔離的相機網路使用 HTTP，或先安裝可信憑證。
+Android 透過 HTTPS 直連 CCAPI 時，憑證必須受系統信任，且與輸入的位址相符。把相機的自簽憑證安裝到手機的「使用者憑證」不會讓這個 App 信任它。如果相機也提供 HTTP，可在隔離的相機網路內使用機身顯示的 HTTP 位址。如果相機只提供自簽 HTTPS，目前版本無法直連，也沒有單獨信任某台相機的設定。可參考 [EOS R5 Mark II 使用者回報](https://github.com/js051/open-eos-control/issues/243)與 [Android 憑證信任預設值](https://developer.android.com/privacy-and-security/security-config#CustomTrust)。
 
 Android Emulator 搭配本機 simulator：
 
