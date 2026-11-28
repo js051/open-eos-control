@@ -5,8 +5,73 @@ import XCTest
 
 /// Exercises explicit Stop/Close through the production URLSession transport.
 /// No request/resource timeout is shortened; the Start body barrier stays shut.
-/// The separate historical idle-timeout experiment remains unresolved.
+/// The historical subsecond/shortened idle-interval experiment is not a production deadline.
 final class URLSessionPendingBulbStopTests: XCTestCase {
+    func testSilentBulbStartsTimeOutButDrippingStartNeedsExplicitStop() async throws {
+        // Identical client, advertised route, and unmodified production request on three
+        // independent loopback connections. Start the dripping control first so it
+        // spans both observed idle failures without relying on a scheduled sleep.
+        let endpoint = try XCTUnwrap(PendingBulbWireEndpoint.variants.first { $0.method == "POST" })
+        func begin(_ peer: PendingBulbWirePeer) throws
+          -> (CCAPIClient, PendingBulbWireTransport, PendingBulbWireJob<CameraStatus>) {
+            peer.completeRelease()
+            let transport = PendingBulbWireTransport()
+            let client = try CCAPIClient(baseURL: peer.baseURL, mode: .camera, transport: transport)
+            return (client, transport, PendingBulbWireJob("Start settles for \(peer.baseURL)") {
+                try await client.startBulbExposure()
+            })
+        }
+        let drip = try PendingBulbWirePeer(endpoint: endpoint, pressReply: .sustainedDrip)
+        defer { XCTAssertTrue(drip.stop()) }
+        let (dripClient, dripTransport, dripStart) = try begin(drip)
+        defer { dripStart.cancel() }
+        await fulfillment(of: [drip.pressReceived], timeout: 3)
+
+        let before = try PendingBulbWirePeer(endpoint: endpoint, pressReply: .silentBeforeHeaders)
+        defer { XCTAssertTrue(before.stop()) }
+        let after = try PendingBulbWirePeer(endpoint: endpoint, pressReply: .silentAfterPrefix)
+        defer { XCTAssertTrue(after.stop()) }
+        let (beforeClient, beforeTransport, beforeStart) = try begin(before)
+        defer { beforeStart.cancel() }
+        let (afterClient, afterTransport, afterStart) = try begin(after)
+        defer { afterStart.cancel() }
+        await fulfillment(of: [before.pressReceived, after.pressReceived], timeout: 3)
+        // Observation bound, not a timer injected into the request. The fixture must
+        // outlive this bound; cancelling a job in teardown can never prove a timeout.
+        await fulfillment(of: [beforeStart.finished, afterStart.finished], timeout: 30)
+        for (client, transport, start) in [(beforeClient, beforeTransport, beforeStart),
+                                           (afterClient, afterTransport, afterStart)] {
+            XCTAssertThrowsError(try start.value()) { XCTAssertEqual(($0 as? URLError)?.code, .timedOut) }
+            XCTAssertEqual(transport.startOutcomes(), [.timedOut])
+            let state = await client.shutterReleaseState()
+            XCTAssertEqual(state, .idle)
+        }
+
+        XCTAssertGreaterThan(drip.paddingSent, 1, "Headers alone cannot establish a sustained body")
+        XCTAssertFalse(dripStart.isFinished)
+        XCTAssertTrue(dripTransport.startOutcomes().isEmpty)
+        XCTAssertEqual(drip.requests().shutterActions, ["full_press"])
+        let stop = PendingBulbWireJob("explicit Stop cancels the dripping request") {
+            try await dripClient.retryShutterRelease()
+        }
+        defer { stop.cancel() }
+        await fulfillment(of: [stop.finished, dripStart.finished], timeout: 3)
+        try stop.value()
+        XCTAssertThrowsError(try dripStart.value())
+        XCTAssertEqual(dripTransport.startOutcomes(), [.cancelled])
+        let stopped = await dripClient.shutterReleaseState()
+        XCTAssertEqual(stopped, .idle)
+
+        for peer in [before, after, drip] {
+            let writes = peer.requests().filter(\.isMutation)
+            XCTAssertEqual(writes.map(\.action), ["full_press", "release"])
+            XCTAssertTrue(writes.allSatisfy { $0.method == endpoint.method &&
+                $0.path == endpoint.manualPath && $0.autofocus == false })
+            XCTAssertFalse(peer.completionWasOpened)
+            XCTAssertTrue(peer.errors().isEmpty, peer.errors().joined(separator: "\n"))
+        }
+    }
+
     func testExplicitStopCancelsPendingDirectStartForBothAdvertisedMethods() async throws {
         for endpoint in PendingBulbWireEndpoint.variants {
             try await checkDirect(endpoint, close: false, loseRelease: false)
@@ -252,7 +317,7 @@ private extension DesktopBridgeClient {
 }
 
 private enum PendingBulbStartOutcome: Equatable, Sendable {
-    case response, cancelled, otherFailure
+    case response, timedOut, cancelled, otherFailure
 }
 
 /// Records outcomes without changing requests, timeouts, bytes, errors, or cancellation.
@@ -285,7 +350,10 @@ private struct PendingBulbWireTransport: CameraHTTPTransport {
             return response
         } catch {
             if isStart {
-                recorder.append(error is CancellationError || (error as? URLError)?.code == .cancelled ? .cancelled : .otherFailure)
+                let code = (error as? URLError)?.code
+                if code == .timedOut { recorder.append(.timedOut) }
+                else if error is CancellationError || code == .cancelled { recorder.append(.cancelled) }
+                else { recorder.append(.otherFailure) }
             }
             throw error
         }
@@ -406,6 +474,10 @@ private struct PendingBulbWireRequest: Sendable {
     }
 }
 
+private enum PendingBulbPressReply {
+    case ordinary, silentBeforeHeaders, silentAfterPrefix, sustainedDrip
+}
+
 private extension Array where Element == PendingBulbWireRequest {
     var shutterActions: [String] { compactMap(\.action) }
 }
@@ -427,12 +499,17 @@ private final class PendingBulbWirePeer: @unchecked Sendable {
     private var failures: [String] = []
     private var releaseOpen = false
     private var releaseCount = 0
+    private var padded = 0
+    var paddingSent: Int { locked { padded } }
+    private let pressReply: PendingBulbPressReply
     private let failedReleases: Int
     private static let maximumHold: TimeInterval = 8
     private static let paddingBytes = 256
     private static let directStartBody = Data("{}".utf8)
 
-    init(endpoint: PendingBulbWireEndpoint? = nil, failedReleases: Int = 0) throws {
+    init(endpoint: PendingBulbWireEndpoint? = nil, failedReleases: Int = 0,
+         pressReply: PendingBulbPressReply = .ordinary) throws {
+        self.pressReply = pressReply
         self.failedReleases = failedReleases
         self.endpoint = endpoint
         let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
@@ -586,10 +663,18 @@ private final class PendingBulbWirePeer: @unchecked Sendable {
     private func dripBody(_ json: Data, _ socket: Int32) throws {
         // JSON plus trailing whitespace is valid; declared framing remains incomplete
         // until the test opens the barrier. Never use 204 for a response-body test.
-        let padding = Self.paddingBytes
+        let padding = pressReply == .ordinary ? Self.paddingBytes : 4096
         let headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(json.count + padding)\r\nConnection: close\r\n\r\n"
-        try sendAll(Data(headers.utf8) + json, socket)
+        if pressReply != .silentBeforeHeaders { try sendAll(Data(headers.utf8) + json, socket) }
         pressReceived.fulfill()
+        if pressReply == .silentBeforeHeaders || pressReply == .silentAfterPrefix {
+            condition.lock()
+            defer { condition.unlock() }
+            let deadline = Date().addingTimeInterval(45)
+            while !stopped, Date() < deadline { _ = condition.wait(until: deadline) }
+            if !stopped { failures.append("Silent peer expired before test teardown") }
+            return
+        }
         let began = DispatchTime.now().uptimeNanoseconds
         var sent = 0
         while sent < padding {
@@ -600,7 +685,7 @@ private final class PendingBulbWirePeer: @unchecked Sendable {
             condition.unlock()
             if stop { return }
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - began) / 1_000_000_000
-            if elapsed >= Self.maximumHold {
+            if elapsed >= (pressReply == .ordinary ? Self.maximumHold : 45) {
                 recordFailure("Body barrier was not released before the fixture deadline")
                 return
             }
@@ -608,6 +693,7 @@ private final class PendingBulbWirePeer: @unchecked Sendable {
                 let count = complete ? padding - sent : 1
                 try sendAll(Data(repeating: 0x20, count: count), socket)
                 sent += count
+                if pressReply == .sustainedDrip { locked { padded += count } }
             } catch let PendingBulbWireError.systemCall(_, code) where code == EPIPE || code == ECONNRESET {
                 // Cancellation intentionally closes this socket with the barrier shut.
                 return
