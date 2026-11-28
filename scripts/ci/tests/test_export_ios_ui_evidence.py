@@ -338,9 +338,50 @@ class IOSEvidenceTests(unittest.TestCase):
         self.assertEqual(len(report["files"]), len(evidence.TESTS))
         self.assertEqual(len([args for args in calls if args[0] == "export"]), len(evidence.TESTS))
         first_export = next(args for args in calls if args[0] == "export")
-        self.assertIn(evidence.TESTS[2], first_export[-1])
+        self.assertIn(evidence.TESTS[0], first_export[-1])
+        second_export = [args for args in calls if args[0] == "export"][1]
+        self.assertIn(evidence.TESTS[2], second_export[-1])
         evidence.write_summary(self.output, report)
         self.assertLessEqual(sum(p.stat().st_size for p in self.output.iterdir()), evidence.MAX_ARTIFACT_BYTES)
+
+    def test_late_failed_retry_and_fixture_journals_survive_a_full_artifact(self):
+        failed = evidence.TESTS[-1]
+        def fake_xcode(args):
+            if args[0] == "help":
+                return b"--path --output-path --test-id"
+            if args[0] == "get":
+                tree = test_tree()
+                cases = tree["testNodes"][0]["children"]
+                cases.append({**cases[-1], "result": "Failed"})
+                return json.dumps(tree).encode()
+            method = args[-1].split("/")[-1].removesuffix("()")
+            name = {evidence.TESTS[0]: "previous-warning-and-current-stop",
+                    failed: "media-ui-capture-original-recovery-english"}.get(method)
+            directory = Path(args[args.index("--output-path") + 1])
+            (directory / "synthetic.png").write_bytes(PNG)
+            entries = [{"exportedFileName": "synthetic.png", "suggestedHumanReadableName": name}] if name else []
+            (directory / "manifest.json").write_text(json.dumps([{"attachments": entries}]))
+            return b""
+
+        def journal(name):
+            def collect(container, output, report):
+                self.assertEqual(container, self.root)
+                self.assertLess(len(report["files"]), evidence.MAX_FILES)
+                (output / name).write_bytes(b"x")
+                report["files"].append({"file": name, "test": "synthetic", "bytes": 1})
+                report["bytes"] += 1
+            return collect
+
+        with patch.object(evidence, "MAX_FILES", 3), \
+             patch.object(evidence, "collect_picker_journal", journal("picker.txt")), \
+             patch.object(evidence, "collect_capture_mode_journal", journal("mode.txt")):
+            report = evidence.export_evidence(self.bundle, self.output, run=fake_xcode, picker_container=self.root)
+        self.assertEqual([f["file"] for f in report["files"]],
+                         ["picker.txt", "mode.txt", "03-media-ui-capture-original-recovery-english.png"])
+        self.assertEqual(report["bytes"], len(PNG) + 2)
+        self.assertEqual(set(report["tests"][failed]), {"Passed", "Failed"})
+        self.assertEqual(report["status"], "incomplete")
+        self.assertTrue(any("at artifact size/count limit" in warning for warning in report["warnings"]))
 
     def test_media_diagnostics_are_exact_test_phase_and_field_allowlisted(self):
         for method, phase in evidence.MEDIA_PHASES.items():

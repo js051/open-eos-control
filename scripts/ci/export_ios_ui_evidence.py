@@ -286,9 +286,13 @@ def collect_attachments(staging: Path, output: Path, test: str, report: dict,
         report["files"].append({"file": destination, "test": test, "bytes": len(data)})
 
 
-def export_evidence(bundle: Path, output: Path, run=command) -> dict:
+def export_evidence(bundle: Path, output: Path, run=command, *, picker_container: Path | None = None) -> dict:
     report = {"scope": "Synthetic iOS Simulator recovery and media; no physical-camera validation",
               "status": "incomplete", "tests": {}, "files": [], "bytes": 0, "warnings": []}
+    # The bounded fixture journals cannot be recovered from the archived xcresult.
+    if picker_container is not None:
+        collect_picker_journal(picker_container, output, report)
+        collect_capture_mode_journal(picker_container, output, report)
     if not bundle.is_dir():
         report["warnings"].append("No xcresult bundle; tests may not have started")
         return report
@@ -301,9 +305,10 @@ def export_evidence(bundle: Path, output: Path, run=command) -> dict:
             if any(flag not in help_text for flag in flags):
                 raise EvidenceError("Required Xcode 16+ commands/flags unsupported; original xcresult retained")
         tests = selected_tests(read_json(run(["get", "test-results", "tests", "--path", str(bundle)])))
-        # Prioritize direct Stop/Disconnect hit-target proof, then the previous
-        # connection flow, then four representative language/font/orientation PNGs.
-        for test in (TESTS[2], TESTS[0], TESTS[1], *TESTS[3:]):
+        # Keep failures (including failed retries) ahead of screenshots from passing
+        # tests, preserving the existing Stop/Disconnect priority within each group.
+        order = (TESTS[2], TESTS[0], TESTS[1], *TESTS[3:])
+        for test in sorted(order, key=lambda name: "Failed" not in tests.get(name, {}).get("results", ())):
             if test not in tests:
                 report["warnings"].append(f"Test not found in xcresult: {test}")
                 continue
@@ -441,12 +446,7 @@ def main() -> int:
     args = parser.parse_args()
     # Refuse reused output so stale files cannot evade the artifact byte cap.
     args.output_dir.mkdir(parents=True, exist_ok=False)
-    report = export_evidence(args.result_bundle, args.output_dir)
-    if args.picker_container is not None:
-        collect_picker_journal(args.picker_container, args.output_dir, report)
-        collect_capture_mode_journal(args.picker_container, args.output_dir, report)
-        if report["warnings"]:
-            report["status"] = "incomplete"
+    report = export_evidence(args.result_bundle, args.output_dir, picker_container=args.picker_container)
     write_summary(args.output_dir, report)
     return 0 if report["status"] == "exported" else 1
 
