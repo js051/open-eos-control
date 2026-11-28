@@ -558,6 +558,7 @@
       mediaCancelLoading: "Cancel loading",
       mediaCancelledCount: "Loading cancelled - {count} item(s) kept. Camera reads may still continue.",
       mediaFailedCount: "Media refresh failed - keeping {count} item(s)",
+      mediaRestartBridge: "Keeping {count} item(s). Check the camera, restart the Desktop Bridge, then reconnect.",
       mediaNotLoadedCount: "Media not loaded",
       mediaScope: "Media range",
       mediaRecent: "Recent",
@@ -1315,6 +1316,7 @@
       mediaCancelLoading: "取消載入",
       mediaCancelledCount: "已取消載入 - 保留 {count} 個。相機端讀取仍可能繼續。",
       mediaFailedCount: "媒體重新整理失敗 - 保留 {count} 個",
+      mediaRestartBridge: "已保留 {count} 個項目。請確認相機狀態，重新啟動電腦上的 Bridge，再重新連線。",
       mediaNotLoadedCount: "尚未載入媒體",
       mediaScope: "媒體範圍",
       mediaRecent: "最近",
@@ -1923,6 +1925,7 @@
     mediaAutoImportThumbnailsDeferred: false,
     mediaLoaded: false,
     mediaLoadStatus: "NOT_LOADED",
+    mediaListingRestartSession: null,
     mediaRefreshPromise: null,
     mediaListingOwner: null,
     mediaListingReceived: 0,
@@ -3104,6 +3107,7 @@
     state.mediaPage = 0;
     state.mediaLoaded = false;
     state.mediaLoadStatus = "NOT_LOADED";
+    state.mediaListingRestartSession = null;
     state.mediaDownloadPreparing = false;
     state.mediaDownloadOwner = null;
     state.mediaDownload = null;
@@ -3178,7 +3182,8 @@
           if (!current()) break;
           let refreshed = await refreshSession({ quiet: true, eventGeneration: generation });
           if (!current()) break;
-          if (refreshed && pending.contentsChanged && state.mediaLoaded && featureSupported(FEATURES.MEDIA_BROWSER)) {
+          if (refreshed && pending.contentsChanged && state.mediaLoaded && state.mediaListingRestartSession !== session &&
+              featureSupported(FEATURES.MEDIA_BROWSER)) {
             const listing = refreshMedia({ preservePreview: true });
             refreshed = await listing;
             // A consumed contents hint must not restart cancelled or failed
@@ -5615,6 +5620,7 @@
   }
 
   function refreshLatestMedia() {
+    if (state.session && state.mediaListingRestartSession === state.session) return Promise.resolve(false);
     state.mediaListingOwner?.cancel({ silent: true });
     if (!state.session || !featureSupported(FEATURES.MEDIA_BROWSER)) return Promise.resolve(false);
     const session = state.session;
@@ -7974,7 +7980,8 @@
     mediaTab.hidden = !featureSupported(FEATURES.MEDIA_BROWSER);
     ui.mediaUploadButton.hidden = !featureSupported(FEATURES.MEDIA_UPLOAD);
     ui.mediaUploadButton.disabled = !connected || interactionBusy || !featureSupported(FEATURES.MEDIA_UPLOAD);
-    ui.mediaRefreshButton.disabled = !connected || interactionBusy || Boolean(state.mediaListingOwner);
+    ui.mediaRefreshButton.disabled = !connected || interactionBusy || Boolean(state.mediaListingOwner) ||
+      state.mediaListingRestartSession === state.session;
     renderMediaTransfer();
     renderLatestMedia();
     renderMediaDetails();
@@ -8010,6 +8017,7 @@
 
   function refreshMedia({ preservePreview = false } = {}) {
     const session = state.session;
+    if (session && state.mediaListingRestartSession === session) return Promise.resolve(false);
     const previous = state.mediaListingOwner;
     if (previous && previous.session === session && previous.scope === state.mediaScope) {
       if (!preservePreview) closeMediaPreview();
@@ -8100,7 +8108,14 @@
       return true;
     } catch (error) {
       if (!current()) return false;
-      const normalized = captureError(error);
+      const restart = error?.recovery === "restart-bridge" || error?.code === "MEDIA_LIST_CLEANUP_UNCONFIRMED" ||
+        error?.code === "MEDIA_DOWNLOAD_CLEANUP_UNCONFIRMED";
+      if (restart) state.mediaListingRestartSession = session;
+      const normalized = captureError(restart
+        ? new ApiError(t("mediaRestartBridge", { count: state.media.length }), {
+          code: /^[A-Z][A-Z0-9_]{0,79}$/.test(error.code) ? error.code : "MEDIA_LIST_FAILED", status: error.status,
+        })
+        : error);
       owner.outcome = "failed";
       state.mediaLoaded = true;
       state.mediaLoadStatus = "FAILED";
@@ -9231,8 +9246,14 @@
       ui.mediaListingCancel.hidden = !state.mediaListingOwner;
       ui.mediaListingCancel.disabled = !state.mediaListingOwner;
     }
-    ui.mediaRefreshButton.disabled = !state.session || cameraInteractionBusy() || Boolean(state.mediaListingOwner);
+    const restart = Boolean(state.session && state.mediaListingRestartSession === state.session);
+    ui.mediaRefreshButton.disabled = !state.session || cameraInteractionBusy() || Boolean(state.mediaListingOwner) || restart;
+    ui.mediaScopeControl?.querySelectorAll?.("[data-media-scope]").forEach((button) => { button.disabled = restart; });
     ui.mediaSummary.dataset.loadStatus = state.mediaLoadStatus;
+    if (restart) {
+      ui.mediaSummary.textContent = t("mediaRestartBridge", { count: state.media.length });
+      return;
+    }
     if (state.mediaLoadStatus === "LOADING") {
       ui.mediaSummary.textContent = t("mediaLoadingCount", { count: state.mediaListingReceived || 0 });
       return;
@@ -10066,7 +10087,8 @@
     const transfer = state.mediaUpload || state.mediaDownload;
     const uploading = Boolean(state.mediaUpload);
     ui.mediaTransfer.hidden = !transfer;
-    ui.mediaRefreshButton.disabled = !state.session || cameraInteractionBusy() || Boolean(state.mediaListingOwner);
+    ui.mediaRefreshButton.disabled = !state.session || cameraInteractionBusy() || Boolean(state.mediaListingOwner) ||
+      state.mediaListingRestartSession === state.session;
     if (!transfer) return;
     ui.mediaTransferName.textContent = transfer.name;
     if (transfer.cancelling) {
@@ -11143,6 +11165,7 @@
       renderMediaAutoImport();
     });
     ui.mediaScopeControl.addEventListener("click", (event) => {
+      if (state.session && state.mediaListingRestartSession === state.session) return;
       const button = event.target.closest?.("[data-media-scope]");
       if (!button || button.dataset.mediaScope === state.mediaScope) return;
       const scope = button.dataset.mediaScope;

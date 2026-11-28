@@ -40,6 +40,22 @@ by this local verification document.
   foreground-import inventory. On cancellation/failure no partial cache commits,
   no complete terminal appears, and no automatic fallback/retry occurs.
 
+## Windows and WSL recovery
+
+If a running list fails and the runner cannot confirm cleanup, its error frame retains
+the original code and adds `recovery: "restart-bridge"`. The desktop gallery keeps
+the last snapshot visible, stops requesting new lists for this session and asks
+the user to check the camera, restart the Bridge and reconnect. A new connection
+does not inherit the old UI warning; the backend still rejects work if the runner
+has not been restarted. A client disconnect cannot receive a final frame; a later
+request receives the explicit cleanup error without launching another CLI process.
+An ordinary failure with no runner fence still allows a manual retry.
+
+Synthetic subprocess and loopback HTTP cases cover both the first reported
+failure and an interrupted listing. Client tests use the production parser and
+gallery handlers with controlled response bodies; they do not establish physical
+USB or remote WSL process termination.
+
 ## Focused automated verification
 
 2026-10-16 native Linux result: **163 passed**, including 44 dedicated gphoto

@@ -503,6 +503,8 @@ class SubprocessGPhotoRunner:
                 # Reaping wsl.exe does not establish that the Linux camera owner stopped.
                 # Retain a runner-wide fence, including new sessions, until Bridge restart.
                 self._listing_cleanup_unconfirmed = True
+                if isinstance(error, BridgeError):
+                    error.requires_bridge_restart = True
             raise
 
     def host_path(self, path: Path) -> str:

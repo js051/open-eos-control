@@ -172,6 +172,7 @@
       if (terminal.type === "error") {
         const error = new Error(terminal.message);
         error.code = terminal.code;
+        if (terminal.recovery === "restart-bridge") error.recovery = terminal.recovery;
         throw error;
       }
       succeeded = true;

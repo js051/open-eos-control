@@ -229,6 +229,47 @@ test("explicit details read retires listing before reading metadata", async () =
   assert.equal(mediaReads(c).filter(row => row.url.endsWith("/thumbnail")).length, 0);
 });
 
+for (const [code, recovery] of [["ENGINE_COMMAND_FAILED", "restart-bridge"],
+  ["MEDIA_LIST_CLEANUP_UNCONFIRMED", undefined], ["MEDIA_DOWNLOAD_CLEANUP_UNCONFIRMED", undefined]]) {
+  test(`fenced listing keeps partials and blocks only its own session: ${code}`, async () => {
+    const c = fixture(), work = c.refreshMedia(), gate = c.listings[0];
+    gate.start(); gate.snapshot([NEW]); gate.send({ type: "error", code, recovery, message: "Old server text" });
+    gate.controller.close();
+    assert.equal(await work, false);
+    assert.equal(c.state.mediaLoadStatus, "FAILED");
+    assert.equal(c.state.media[0].id, NEW.id);
+    assert.match(c.ui.mediaSummary.textContent, /mediaRestartBridge.*"count":1/);
+    assert.equal(c.ui.mediaRefreshButton.disabled, true);
+    assert.equal(await c.refreshMedia(), false);
+    c.ui.mediaScopeControl.click({ target: { closest: () => ({ dataset: { mediaScope: "recent" } }) } });
+    assert.equal(c.state.mediaScope, "all");
+    assert.equal(c.listings.length, 1);
+    assert.equal(mediaReads(c).length, 0);
+    c.startEventLoop();
+    c.polls[0].resolve(Response.json({ changedKeys: ["contents"] })); await settle();
+    assert.equal(c.listings.length, 1, "A new camera event cannot bypass the cleanup fence");
+    assert.equal(c.polls.length, 2, "Unrelated camera events must remain available");
+    assert.deepEqual(c.timers, []);
+    c.cancelEventLoop(); await settle();
+    c.state.session = { id: c.state.session.id };
+    const next = c.refreshMedia(), fresh = c.listings[1];
+    fresh.start(); fresh.snapshot([]); fresh.complete();
+    assert.equal(await next, true);
+    assert.equal(c.ui.mediaRefreshButton.disabled, false);
+  });
+}
+
+test("unknown recovery hint does not prevent an explicit retry", async () => {
+  const c = fixture(), work = c.refreshMedia(), gate = c.listings[0];
+  gate.start(); gate.send({ type: "error", code: "ENGINE_TIMEOUT", recovery: "unknown", message: "Timed out" });
+  gate.controller.close();
+  assert.equal(await work, false);
+  assert.equal(c.ui.mediaRefreshButton.disabled, false);
+  const retry = c.refreshMedia(), next = c.listings[1];
+  next.start(); next.snapshot([]); next.complete();
+  assert.equal(await retry, true);
+});
+
 test("content-event cancellation consumes only its old hint and permits a genuinely new event", async () => {
   const c = fixture();
   c.startEventLoop();

@@ -36,6 +36,7 @@ class BridgeError(Exception):
         self.engine = engine
         self.connection_reason = connection_reason if isinstance(connection_reason, ConnectionFailureReason) else None
         self.capture_config_receipt = capture_config_receipt
+        self.requires_bridge_restart = False
 
 
 def unsupported(feature: str, engine: str, message: str | None = None) -> BridgeError:

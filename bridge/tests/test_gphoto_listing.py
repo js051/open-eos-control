@@ -129,7 +129,9 @@ def test_timeout_and_resource_failures_are_bounded_and_do_not_commit(tmp_path, m
     session = session_for(tmp_path, mode=mode)
     stale = MediaItem(id="previous", name="previous.JPG", kind="image")
     session._media_cache = {stale.id: stale}
-    with patch("open_eos_bridge.gphoto2.MEDIA_LIST_TIMEOUT_SECONDS", 0.25):
+    # Resource cases must reach the pipe parser even on a slower process launch.
+    budget = 0.25 if code == "ENGINE_TIMEOUT" else 3
+    with patch("open_eos_bridge.gphoto2.MEDIA_LIST_TIMEOUT_SECONDS", budget):
         started = time.monotonic()
         with pytest.raises(BridgeError) as failure:
             browse(session)
@@ -192,14 +194,13 @@ def test_direct_close_cancels_listing_before_waiting_on_session_lock(tmp_path):
     assert session._closed
 
 
-def test_item_bound_applies_even_to_recent_and_output_bound_is_enforced(tmp_path):
+@pytest.mark.parametrize("bound,limit", [("open_eos_bridge.gphoto2.MAX_LIST_SNAPSHOT_ITEMS", 1),
+                                         ("open_eos_bridge.gphoto_listing.MAX_LIST_OUTPUT_BYTES", None)])
+def test_item_and_output_bounds_are_enforced(tmp_path, bound, limit):
     session = session_for(tmp_path)
     (tmp_path / "release").touch()
-    with patch("open_eos_bridge.gphoto2.MAX_LIST_SNAPSHOT_ITEMS", 2), pytest.raises(BridgeError) as failure:
-        browse(session, limit=1)
-    assert failure.value.code == "MEDIA_LIST_RESOURCE_LIMIT"
-    with patch.object(gphoto_listing, "MAX_LIST_OUTPUT_BYTES", 20), pytest.raises(BridgeError) as failure:
-        browse(session)
+    with patch(bound, 2 if limit else 20), pytest.raises(BridgeError) as failure:
+        browse(session, limit=limit)
     assert failure.value.code == "MEDIA_LIST_RESOURCE_LIMIT"
     assert session._media_cache == {}
 
@@ -286,8 +287,9 @@ def test_actual_http_stream_publishes_partial_before_cli_exit_and_safe_terminal(
         assert session._media_cache == {}
 
 
-def test_actual_http_disconnect_reaps_worker_before_releasing_busy(tmp_path):
-    session = session_for(tmp_path)
+@pytest.mark.parametrize("host_mode", ["native", "wsl"])
+def test_actual_http_disconnect_reaps_worker_before_releasing_busy(tmp_path, host_mode):
+    session = session_for(tmp_path, host_mode=host_mode)
     app = app_for(session)
     with serving(app) as base, httpx.Client(timeout=3, trust_env=False) as client:
         with client.stream("GET", f"{base}/v1/session/fixture/media", headers=ACCEPT) as response:
@@ -298,9 +300,31 @@ def test_actual_http_disconnect_reaps_worker_before_releasing_busy(tmp_path):
         assert active.finished.wait(3)
         assert id(session) not in app.state.media_listings._active
         assert session._media_cache == {}
+        previous_pid = (tmp_path / "pid").read_text()
         (tmp_path / "release").touch()
         retry = client.get(f"{base}/v1/session/fixture/media", headers=ACCEPT)
-        assert json.loads(retry.content.splitlines()[-1])["type"] == "complete"
+        records = [json.loads(line) for line in retry.content.splitlines()]
+        if host_mode == "wsl" or os.name == "nt":
+            assert [r["type"] for r in records] == ["start", "error"]
+            assert records[-1]["code"] == "MEDIA_LIST_CLEANUP_UNCONFIRMED"
+            assert records[-1]["recovery"] == "restart-bridge"
+            assert "restart" in records[-1]["message"]
+            assert (tmp_path / "pid").read_text() == previous_pid
+        else:
+            assert records[-1]["type"] == "complete"
+
+
+def test_first_fenced_failure_reports_recovery_without_disclosing_cli_output(tmp_path):
+    session = session_for(tmp_path, mode="error", host_mode="wsl")
+    (tmp_path / "release").touch()
+    with TestClient(app_for(session)) as client:
+        reply = client.get("/v1/session/fixture/media", headers=ACCEPT)
+        records = [json.loads(line) for line in reply.content.splitlines()]
+        assert records[-1]["code"] == "ENGINE_COMMAND_FAILED"
+        assert records[-1]["recovery"] == "restart-bridge"
+        assert "restart" in records[-1]["message"]
+        assert "Retry manually" not in records[-1]["message"]
+        assert "synthetic-private" not in reply.text
 
 
 def test_actual_http_retired_session_cancels_running_cli(tmp_path):

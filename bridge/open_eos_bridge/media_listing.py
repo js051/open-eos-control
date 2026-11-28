@@ -231,7 +231,13 @@ class _Listing:
                     code = "MEDIA_LIST_FAILED"
                 with suppress(_ListingCancelled):
                     # Camera response prose and URLs may contain private information.
-                    self.emit(type="error", code=code, message="Media listing did not finish. Retry manually.")
+                    if isinstance(error, BridgeError) and (error.requires_bridge_restart or code in {
+                        "MEDIA_LIST_CLEANUP_UNCONFIRMED", "MEDIA_DOWNLOAD_CLEANUP_UNCONFIRMED",
+                    }):
+                        self.emit(type="error", code=code, recovery="restart-bridge",
+                                  message="Check the camera, restart the Desktop Bridge, then reconnect.")
+                    else:
+                        self.emit(type="error", code=code, message="Media listing did not finish. Retry manually.")
         finally:
             self.owner._release(self)
             self.finished.set()
