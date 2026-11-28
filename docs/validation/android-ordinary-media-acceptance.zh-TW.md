@@ -1,0 +1,36 @@
+# Android：普通 APK、日期篩選與原檔保存
+
+此工具驗證一件事：從普通 App 打開系統 CreateDocument，下載一張合成 JPEG；原檔尚在傳輸時用螢幕鍵盤改日期，把該照片從相簿結果排除。按下套用後，同一筆傳輸須仍在進行；明確放行後，只能有一次原檔請求、一筆正確的完成紀錄，目的文件的內容必須與參考 JPEG 完全相同。
+
+這是從封存的 [#223](https://github.com/js051/open-eos-control/pull/223) 接回的外部 driver，不使用 instrumentation、測試標籤或真相機。[#244](https://github.com/js051/open-eos-control/issues/244) 追蹤普通 App 的實際驗收。宿主測試通過、建好 APK 和最後裝置旅程通過是三種不同結果。
+
+## 建立候選
+
+從乾淨的固定提交、repo 根目錄執行。需要專案 Android SDK／JDK、Python 3.12+、當前 simulator 依賴，以及 SDK build-tools 的 aapt、apksigner 和 platform-tools 的 adb。共用建置機先確認其他專案已釋放建置與裝置時段。將 SDK、Gradle、AVD、暫存與證據放在容量足夠的資料磁碟；證據目錄必須在 Git 工作樹外，且每次使用新目錄。
+
+以下為 PowerShell 範例；先將 Android 工具加入 PATH，並設定 OPEN_EOS_PRIVATE_VALIDATION 指向私有輸出根目錄。不要注入正式或 Preview 簽章。
+
+```powershell
+$sha = git rev-parse HEAD
+$run = [guid]::NewGuid().ToString('N')
+$avd = "OpenEOSMediaAcceptance$run"
+$private = Join-Path $env:OPEN_EOS_PRIVATE_VALIDATION $run
+$build = Join-Path $private 'build'
+python -m scripts.validation.android_normal_app_build --source-commit $sha --output-dir $build --apksigner (Get-Command apksigner.bat).Source
+```
+
+工具以 Gradle 建置隔離套件 dev.openeos.control.debug；從指定 Git commit 讀取 tree、versionName、versionCode，並記錄 APK、簽章指紋、模擬器、參考原檔與建置輸入。這是本機建置回執，不是 GitHub Release 出處。原碼或建置身分不合，不得用舊收據或其他 APK 替代。
+
+## 在專用模擬器驗收
+
+1. 用已安裝的 API 36 x86_64 映像建立一個**全新**的 AVD，名稱必須為上方的 $avd，不使用已有裝置、不覆寫舊 AVD。設定英文、一般動畫倍率 1、螢幕鍵盤可見、hw.keyboard=no。正常開機（不載入快照），確認 Downloads 為空。沒有已授權的虛擬化環境時就停在此步，不改 KVM／主機權限。
+2. 用 adb devices -l 找出該 AVD 的 emulator 序號；先用 adb -s SERIAL emu avd name 核對。不要選用實體手機或其他專案的 AVD。工具會再核對名稱、連線 transport ID、API level、套件與目的地，後續所有裝置操作使用該 transport，不使用 adb 的預設裝置。
+3. 執行下列命令，將 SERIAL 替換為上一步核對的值。工具只會在目標上安裝全新隔離 APK，不覆蓋舊 App。它自行在 loopback 隨機可用埠啟動合成相機並負責關閉，不要另開伺服器。
+
+```powershell
+python -m scripts.validation.android_normal_app_acceptance --source-commit $sha --avd-name $avd --serial SERIAL --identity (Join-Path $build 'identity.json') --expected-original (Join-Path $build 'expected-original.jpg') --apk android/app/build/outputs/apk/debug/app-debug.apk --output-dir (Join-Path $private 'journey') --apksigner (Get-Command apksigner.bat).Source
+```
+
+4. 保留 journey/result.json，核對 before-apply.png、after-apply.png 與 ime-journey.mp4：套用前確有鍵盤和可點的按鈕，套用後鍵盤與對話框消失。關閉／清理時只操作本次建立的 AVD。截圖、系統日誌、目的文件、URI grants 和裝置資料皆屬私有證據，勿提交。
+
+退出碼 0 是自動觀察通過，人工畫面核對仍獨立；1 是觀察到違反條件；2 是缺少前提或觀察不足。未知的系統選檔器格式、看不到實際鍵盤、目的文件無法綁定、資料不完整都不能算通過。採用上限不變的合成阻塞，不從一次成功推定原崩潰根因、無限期續傳或實體記憶卡穩定。
