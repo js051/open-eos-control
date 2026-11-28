@@ -172,7 +172,22 @@ class Rect:
 
 
 def window_blocks(dump: str) -> list[str]:
-    return re.findall(r"(?ms)^[ \t]*Window #\d+ Window\{.*?(?=^[ \t]*Window #\d+ Window\{|\Z)", dump)
+    # dumpsys can repeat whole window descriptions in sibling summary sections.
+    blocks: list[list[str]] = []
+    depth = None
+    for line in dump.splitlines():
+        content = line.lstrip(" \t")
+        if not content:
+            continue
+        indent = len(line) - len(content)
+        if depth is not None and indent > depth:
+            blocks[-1].append(line)
+        else:
+            depth = None
+            if re.fullmatch(r"Window #\d+ Window\{[^}]+\}:\s*", content):
+                depth = indent
+                blocks.append([line])
+    return ["\n".join(lines) for lines in blocks]
 
 
 def window_frame(block: str) -> Rect:
@@ -548,6 +563,23 @@ class Driver:
         except (OSError, ValueError) as exc:
             raise NotExercised(f"Peer observation unavailable: {path}") from exc
 
+    @contextmanager
+    def picker_geometry_sample(self, package, windows, ime=None):
+        try:
+            yield
+        except (NotExercised, Failure):
+            if (self.stage == "create-document" and package in PROVIDER_PACKAGES
+                    and "rejected_picker_sample" not in self.result):
+                self.result["rejected_picker_sample"] = package
+                try:
+                    self.write("rejected-picker-geometry.json", {
+                        "expected_package": package, "stage": self.stage, "windows": windows,
+                        "input_shown": None if ime is None else re.findall(r"\bmInputShown=(true|false)\b", ime),
+                    })
+                except OSError:
+                    self.result["picker_sample_write_failed"] = True
+            raise
+
     def snapshot(self, package=APP, *, first_fullscreen=False):
         self.check_deadline()
         raw = self.adb("exec-out", "uiautomator", "dump", "/dev/tty")
@@ -570,7 +602,8 @@ class Driver:
                 self.adb("shell", "input", "tap", str(x), str(y))
                 self.result["fullscreen_hint_acknowledged"] = True
             return None
-        window = focused_window(windows, package).intersect(self.screen)
+        with self.picker_geometry_sample(package, windows):
+            window = focused_window(windows, package).intersect(self.screen)
         tree = Tree(xml, package, window)
         require(any(tree.eligible(n) for n in tree.root.iter("node")), "Foreground package has no exported nodes")
         return tree, xml, windows
@@ -596,10 +629,11 @@ class Driver:
         for attempt in range(4 if scroll else 1):
             tree, xml, windows = self.snapshot(package)
             ime = self.adb("shell", "dumpsys", "input_method")
-            visibility = re.findall(r"\bmInputShown=(true|false)\b", ime)
-            require(len(visibility) == 1, "Unsupported input-method visibility before tap")
-            require(not require_ime_shown or visibility[0] == "true", "Required visible IME disappeared before tap")
-            tree.occlusion = ime_region(ime, windows, self.screen, shown=visibility[0] == "true")
+            with self.picker_geometry_sample(package, windows, ime):
+                visibility = re.findall(r"\bmInputShown=(true|false)\b", ime)
+                require(len(visibility) == 1, "Unsupported input-method visibility before tap")
+                require(not require_ime_shown or visibility[0] == "true", "Required visible IME disappeared before tap")
+                tree.occlusion = ime_region(ime, windows, self.screen, shown=visibility[0] == "true")
             node = tree.target(label, editable=editable)
             if node is not None:
                 try:

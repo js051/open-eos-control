@@ -270,6 +270,18 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(driver.focused_window(windows, driver.APP), SCREEN)
                 self.assertEqual(driver.ime_region("mInputShown=true", windows, SCREEN, shown=True), IME)
 
+    def test_last_window_ends_before_api36_system_alert_summary(self):
+        summary = ("  Hiding System Alert Windows:\n"
+                   "    Frames: parent=[0,0][1080,1920] frame=[0,200][1080,1920]\n"
+                   "    mHasSurface=true isVisible=true mViewVisibility=0x0\n")
+        for newline in ("\n", "\r\r\n"):
+            with self.subTest(newline=newline):
+                dump = (window_dump() + summary).replace("\n", newline)
+                self.assertEqual(driver.focused_window(dump, driver.APP), SCREEN)
+                hidden = (window_dump(visible=False) + summary.replace("[0,200]", "[0,0]")).replace("\n", newline)
+                with self.assertRaisesRegex(driver.NotExercised, "visibility"):
+                    driver.focused_window(hidden, driver.APP)
+
     def test_focus_missing_wrong_hidden_or_ambiguous_is_rejected(self):
         examples = (
             "",
@@ -615,6 +627,31 @@ class DriverTests(unittest.TestCase):
                 kwargs = {"side_effect": example} if isinstance(example, Exception) else {"return_value": example}
                 with patch.object(driver.subprocess, "run", **kwargs), self.assertRaises(driver.NotExercised):
                     self.subject.command(["adb"], cap=4)
+
+    def test_picker_keeps_first_rejected_geometry_without_tapping_or_retaining_editor_text(self):
+        picker = "com.android.documentsui"
+        subject = self.subject
+        subject.stage, subject.screen = "create-document", SCREEN
+        windows = window_dump(focus=picker, ime=True).replace("mFrame=[0,1200][1080,1920]", "missing frame")
+        subject.snapshot = Mock(return_value=(tree(node("Save")), "", windows))
+        subject.adb = Mock(return_value="mInputShown=true secret-editor-text")
+        with self.assertRaisesRegex(driver.NotExercised, "window frame"):
+            subject.tap("Save", picker)
+        subject.adb.assert_called_once_with("shell", "dumpsys", "input_method")
+        path = subject.output / "rejected-picker-geometry.json"
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {
+            "expected_package": picker, "stage": "create-document", "windows": windows, "input_shown": ["true"],
+        })
+        with self.assertRaises(driver.Failure), subject.picker_geometry_sample(picker, "later"):
+            raise driver.Failure("later")
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["windows"], windows)
+
+    def test_unrelated_package_cannot_create_a_picker_sample(self):
+        self.subject.stage = "create-document"
+        with self.assertRaises(driver.NotExercised), self.subject.picker_geometry_sample("other.app", "other"):
+            raise driver.NotExercised("wrong foreground")
+        self.assertNotIn("rejected_picker_sample", self.subject.result)
+        self.assertFalse((self.subject.output / "rejected-picker-geometry.json").exists())
 
     def test_held_deadline_expiry_fails_even_with_global_budget(self):
         self.subject.hold_deadline = 20
