@@ -92,7 +92,7 @@ def source_fixtures(directory: str) -> list[str]:
             if value.endswith(".json"):
                 paths.add(value)
             elif value.endswith("/") and target.is_dir():
-                paths.update(str(p.relative_to(ROOT)) for p in target.glob("*.json"))
+                paths.update(p.relative_to(ROOT).as_posix() for p in target.glob("*.json"))
             else:
                 raise ValueError(f"Unsupported contract reference: {value}")
     if not paths:
@@ -154,16 +154,30 @@ class WorkflowDependencyTests(unittest.TestCase):
 
     def test_supplemental_workflows_track_actionlint_script_they_execute(self):
         script = "scripts/ci/run-actionlint.sh"
-        for workflow in ("android-host-dev.yml", "desktop-dev.yml", "windows-dev.yml"):
+        for workflow in ("android-host-dev.yml", "desktop-dev.yml", "windows-dev.yml", "android-acceptance-tools-dev.yml"):
             with self.subTest(workflow=workflow):
                 self.assertIn(f"run: bash {script}", (WORKFLOWS / workflow).read_text())
                 self.assert_covered(dev_paths(workflow), [script])
 
-    def test_desktop_workflows_track_linted_validation_sources(self):
-        inputs = sorted(str(p.relative_to(ROOT))
-                        for p in (ROOT / "scripts/validation").rglob("*.py"))
-        for patterns in (pr_paths("desktop"), dev_paths("desktop-dev.yml")):
-            self.assert_covered(patterns, inputs)
+    def test_desktop_and_tools_workflows_cover_every_linted_validation_source(self):
+        inputs = {p.relative_to(ROOT).as_posix() for p in (ROOT / "scripts/validation").rglob("*.py")}
+        self.assert_covered(pr_paths("desktop"), sorted(inputs))
+        host_only = {f"scripts/validation/{prefix}android_normal_app_{module}.py"
+                     for prefix in ("", "tests/test_") for module in ("acceptance", "build")}
+        tools = dev_paths("android-acceptance-tools-dev.yml")
+        self.assert_covered(tools, sorted(host_only))
+        self.assertEqual(host_only, {path for path in inputs if covers(tools, path)})
+        for workflow in ("apple-dev.yml", "desktop-dev.yml"):
+            patterns = dev_paths(workflow)
+            excluded = [p[1:] for p in patterns if p.startswith("!")]
+            self.assertEqual(set(excluded), host_only)
+            for path in excluded:
+                self.assertGreater(patterns.index("!" + path), patterns.index("scripts/validation/**"))
+            self.assert_covered(patterns, sorted(inputs - host_only))
+        light = (WORKFLOWS / "android-acceptance-tools-dev.yml").read_text()
+        self.assertIn('python -m unittest discover -s scripts/validation/tests -p "test_*.py"', light)
+        self.assertIn("python -m ruff check --no-cache ../scripts/validation", light)
+        self.assertIn("./scripts/security/scan-secrets.ps1 -Mode History", light)
 
     def test_existing_apple_and_desktop_dev_contract_coverage_is_retained(self):
         self.assert_covered(dev_paths("apple-dev.yml"), source_fixtures("ios/OpenEOSCore/Tests"))

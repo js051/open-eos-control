@@ -1,0 +1,51 @@
+name: Android acceptance tools on dev
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'scripts/validation/android_normal_app_acceptance.py'
+      - 'scripts/validation/android_normal_app_build.py'
+      - 'scripts/validation/tests/test_android_normal_app_acceptance.py'
+      - 'scripts/validation/tests/test_android_normal_app_build.py'
+      - 'scripts/security/scan-secrets.ps1'
+      - 'scripts/ci/run-actionlint.sh'
+      - 'bridge/pyproject.toml'
+      - '.gitleaks.toml'
+      - '.github/workflows/android-acceptance-tools-dev.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-acceptance-tools-dev-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Scan repository history for secrets
+        shell: pwsh
+        run: ./scripts/security/scan-secrets.ps1 -Mode History
+
+      - name: Validate workflows
+        run: bash scripts/ci/run-actionlint.sh
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: Test validation tools without a device
+        run: python -m unittest discover -s scripts/validation/tests -p "test_*.py"
+
+      - name: Lint validation tools
+        working-directory: bridge
+        run: |
+          python -m pip install --disable-pip-version-check ruff==0.16.0
+          python -m ruff check --no-cache ../scripts/validation

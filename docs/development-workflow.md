@@ -98,6 +98,7 @@ Candidate artifacts 保留 14 天，因此版本 PR 合併後應在此期限內�
 
 ### 避免重工
 
+- 在 `dev`，只改 Android 一般版 App 的宿主驗收／建置腳本與其單元測試時，由 Linux 執行敏感資訊掃描、workflow 語法、單元測試及 Ruff；不啟動 Apple 或桌面建置。共用驗證程式或產品程式也有變動時，照原路徑執行對應檢查。宿主測試不是 Android 裝置驗收，這項分流不改變 PR、`main` 或發版門檻。
 - 開始前先看 `git worktree list`、現有 branches、PR 與 Actions runs，避免為同一目標再開一份工作。
 - CI 顯示 queued 或正常進行時只追蹤狀態；先定位具體失敗 step 才重跑。
 - 每個 PR 在模板列出 Evidence、Validation、Device Status 與 Non-Goals，未完成的相鄰能力留給後續 PR。
@@ -169,6 +170,7 @@ A release requires all of the following:
 
 ### Promotion Path
 
+- On `dev`, changes confined to the Android ordinary-app host acceptance/build drivers and their unit tests run the Linux secret scan, workflow syntax check, unit tests and Ruff without an Apple or desktop build. Mixed changes still select the checks for the other affected paths. These host tests are not Android device acceptance; PR, `main` and release gates are unchanged.
 - Every pull request runs security, version consistency, evidence/helper tests, and actionlint. A commit-pinned `dorny/paths-filter` selects only affected Android, Camera Import contract, iOS, Bridge, Windows, and Simulator jobs; simulator changes also run every fake-camera consumer, while workflow changes run the complete matrix. Standard version-file changes select Android unit/UI API 34/UI API 36, Camera Import contract, Simulator, Bridge, Windows and iOS App/UI. The separate `ios-core` job runs only for `ios/OpenEOSCore/**` or `.github/workflows/**` changes, so a version PR does not inherently run every job. New commits cancel stale runs. `ci-complete` is the only required check and verifies both required successes and intentional skips.
 - The repository Actions allowlist must contain that exact `dorny/paths-filter@<commit>`. Any workflow pin update must update the allowlist in the same task and must not broaden it to an owner-wide wildcard.
 - `Main acceptance` finds the merged PR through the GitHub API, fetches its head, compares Git tree SHAs, and requires the latest exact-head PR workflow to have succeeded. Non-version merges stop after this provenance check and do not generate disposable release bundles.

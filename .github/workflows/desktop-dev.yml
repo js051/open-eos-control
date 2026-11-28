@@ -8,6 +8,11 @@ on:
       - 'ios/OpenEOSControl/Tests/Fixtures/valid-h264-baseline.mp4'
       - 'scripts/ci/run-actionlint.sh'
       - 'scripts/validation/**'
+      # These four host-only files have their own Linux gate.
+      - '!scripts/validation/android_normal_app_acceptance.py'
+      - '!scripts/validation/android_normal_app_build.py'
+      - '!scripts/validation/tests/test_android_normal_app_acceptance.py'
+      - '!scripts/validation/tests/test_android_normal_app_build.py'
       - 'bridge/**'
       - 'simulator/**'
       - 'contracts/**'
