@@ -34,3 +34,11 @@ python -m scripts.validation.android_normal_app_acceptance --source-commit $sha 
 4. 保留 journey/result.json，核對 before-apply.png、after-apply.png 與 ime-journey.mp4：套用前確有鍵盤和可點的按鈕，套用後鍵盤與對話框消失。關閉／清理時只操作本次建立的 AVD。截圖、系統日誌、目的文件、URI grants 和裝置資料皆屬私有證據，勿提交。
 
 退出碼 0 是自動觀察通過，人工畫面核對仍獨立；1 是觀察到違反條件；2 是缺少前提或觀察不足。未知的系統選檔器格式、看不到實際鍵盤、目的文件無法綁定、資料不完整都不能算通過。採用上限不變的合成阻塞，不從一次成功推定原崩潰根因、無限期續傳或實體記憶卡穩定。
+
+API 36 新 AVD 的動畫設定可能回報 null。只在已確認名稱的專用 AVD 上，將 global 的 window_animation_scale、transition_animation_scale 和 animator_duration_scale 明確設為 1.0；不要改動日常手機。
+
+## 普通 APK 實跑（2026-11-29，台灣時間）
+
+Windows、API 36 x86_64、普通 debug APK 0.13.0 (29)，產品來源 1dc1658c；本機 SHA-256 為 e4294b582a84677411db456882321e7bc21352c61179b1eb8b8ace5cf4949ce7，不是公開安裝包。實際從連線頁接通合成 CCAPI 相機，單次拍照、打開相簿、預覽同一張 JPEG，再從該照片的操作清單捲動並開啟系統 CreateDocument。已觀察到系統 picker 的 activity 與 intent，尚未確認選到 Downloads 或寫入任何檔案。
+
+本輪終態仍是 NOT EXERCISED：driver 無法唯一辨識 API 36 選檔器流程中的視窗 frame，故在操作系統選檔器前停止。後續先比對同一次取樣的 focused window、IME 與可互動區，不以螢幕尺寸代替。未驗部分是實際選檔、原檔暫停期間以螢幕鍵盤套用日期、原連線持續傳輸、寫出後的 URI 與內容驗證；本次亦非 R6 Mark III 實機結果。

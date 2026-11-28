@@ -167,6 +167,15 @@ class TreeTests(unittest.TestCase):
         with self.assertRaisesRegex(driver.NotExercised, "Ambiguous live label"):
             tree(node("Apply"), node("Apply")).target("Apply")
 
+    def test_menu_label_and_icon_must_share_one_clickable_owner(self):
+        row = node("", **{"class": "android.view.View"})
+        row.extend([node("Camera media", clickable="false"),
+                    node("", **{"clickable": "false", "content-desc": "Camera media"})])
+        live = tree(row)
+        self.assertIs(live.target("Camera media"), live.root[0])
+        with self.assertRaisesRegex(driver.NotExercised, "Ambiguous live label"):
+            tree(row, node("Camera media")).target("Camera media")
+
     def test_hidden_disabled_and_wrong_package_are_not_targets(self):
         for attrs in ({"visible-to-user": "false"}, {"enabled": "false"}, {"package": "other.app"}):
             with self.subTest(attrs=attrs):
@@ -245,6 +254,15 @@ class TreeTests(unittest.TestCase):
 
 
 class WindowTests(unittest.TestCase):
+    def test_api36_randomized_install_path_requires_exact_package_and_one_base(self):
+        root = f"/data/app/~~example==/{driver.APP}-opaque_123==/"
+        self.assertEqual(driver.installed_base_path("package:" + root + "base.apk\r\n"), root + "base.apk")
+        for output in (root + "base.apk", "package:" + root + "../base.apk",
+                       "package:" + root.replace(driver.APP, "different.app") + "base.apk",
+                       f"package:{root}base.apk\npackage:{root}split_config.en.apk"):
+            with self.subTest(output=output), self.assertRaises(driver.NotExercised):
+                driver.installed_base_path(output)
+
     def test_supported_frame_forms_focus_and_ime(self):
         for frame in ("mFrame=", "frame="):
             with self.subTest(frame=frame):
@@ -257,6 +275,7 @@ class WindowTests(unittest.TestCase):
             "",
             window_dump(focus="other.app"),
             window_dump(visible=False),
+            "mCurrentFocus=null\n" + window_dump(),
             window_dump() + "  Window #1" + window_dump().split("  Window #0", 1)[1],
         )
         for windows in examples:
@@ -547,7 +566,8 @@ class DriverTests(unittest.TestCase):
         devices = (b"List of devices attached\nemulator-5554 device model:other transport_id:6\n"
                    b"emulator-5572 device transport_id:17\n")
         name = (self.subject.args.avd_name + "\nOK\n").encode()
-        for replies in ([devices, name, devices], [devices, b"OtherAVD\nOK\n"],
+        for replies in ([devices, name, devices], [devices, name.replace(b"\n", b"\r\r\n"), devices],
+                        [devices, b"OtherAVD\nOK\n"],
                         [devices, name, devices.replace(b":17", b":18")],
                         [devices.replace(b"5572 device", b"5572 offline")]):
             with self.subTest(replies=replies):
@@ -560,6 +580,28 @@ class DriverTests(unittest.TestCase):
                         self.subject.bind_target()
                     with self.assertRaises(driver.NotExercised):
                         self.subject.adb_args("shell", "id")
+
+    def test_first_fullscreen_hint_only_acknowledges_verified_system_button_once(self):
+        self.subject.screen = SCREEN
+        focus, frames = window_dump(focus="ImmersiveModeConfirmation").replace("/.MainActivity", "").split("\n", 1)
+        system = "com.android.systemui"
+        title = node("Viewing full screen", package=system, clickable="false")
+        button = node("Got it", package=system)
+        def snapshot_args(*nodes):
+            root = ET.Element("hierarchy")
+            root.extend(nodes)
+            return ["<?xml version='1.0'?>" + ET.tostring(root, encoding="unicode"), frames, focus]
+        for wrong in (node("Allow", package=system), node("Got it", package=driver.APP)):
+            self.subject.adb = Mock(side_effect=snapshot_args(title, wrong))
+            with self.assertRaises(driver.NotExercised):
+                self.subject.snapshot(first_fullscreen=True)
+            self.assertEqual(self.subject.adb.call_count, 3)
+        replies = snapshot_args(title, button)
+        self.subject.adb = Mock(side_effect=[*replies, "", *replies])
+        self.assertIsNone(self.subject.snapshot(first_fullscreen=True))
+        self.assertIsNone(self.subject.snapshot(first_fullscreen=True))
+        taps = [c.args for c in self.subject.adb.call_args_list if c.args[:3] == ("shell", "input", "tap")]
+        self.assertEqual(taps, [("shell", "input", "tap", "120", "70")])
 
     def test_command_timeout_failed_exit_and_oversize_are_not_exercised(self):
         examples = (

@@ -186,8 +186,17 @@ def visible_window(block: str) -> bool:
     return "mHasSurface=true" in block and "isVisible=true" in block and "mViewVisibility=0x0" in block
 
 
+def installed_base_path(output: str) -> str:
+    path = re.fullmatch(r"package:(/data/app/(?:~~[A-Za-z0-9_+=-]+/)?"
+                        + re.escape(APP) + r"-[A-Za-z0-9_+=-]+/base\.apk)", output.strip())
+    require(path, "Installed APK is split, belongs to another package, or is unreadable")
+    return path.group(1)
+
+
 def focused_window(dump: str, package: str) -> Rect:
-    match = re.search(r"mCurrentFocus=Window\{([^ }]+) u\d+ ([^}\s]+)\}", dump)
+    fields = re.findall(r"(?m)^\s*mCurrentFocus=(.*\S)\s*$", dump)
+    require(len(fields) == 1, "Missing or ambiguous display focus")
+    match = re.fullmatch(r"Window\{([^ }]+) u\d+ ([^}\s]+)\}", fields[0])
     require(match and match.group(2).split("/")[0] == package, f"Foreground window is not verified for {package}")
     blocks = [b for b in window_blocks(dump) if f"Window{{{match.group(1)} " in b.splitlines()[0]]
     require(len(blocks) == 1 and visible_window(blocks[0]), "Focused window visibility is unavailable")
@@ -254,10 +263,15 @@ class Tree:
 
     def target(self, label: str, *, editable=False):
         labels = self.nodes(label)
-        require(len(labels) <= 1, f"Ambiguous live label: {label}")
         if not labels:
             return None
-        node = labels[0]
+        if editable:
+            require(len(labels) == 1, f"Ambiguous live label: {label}")
+        owners = {self._target_owner(node, label, editable) for node in labels}
+        require(len(owners) == 1, f"Ambiguous live label: {label}")
+        return owners.pop()
+
+    def _target_owner(self, node, label, editable):
         while node is not self.root:
             candidates = (
                 [n for n in node.iter("node") if self.eligible(n) and n.get("class") == "android.widget.EditText"]
@@ -507,7 +521,8 @@ class Driver:
             return ids[0]
 
         target = current_id()
-        name = self.command([self.args.adb, "-s", self.args.serial, "emu", "avd", "name"]).decode().splitlines()
+        reply = self.command([self.args.adb, "-s", self.args.serial, "emu", "avd", "name"])
+        name = reply.replace(b"\r\r\n", b"\n").decode().splitlines()
         require(name == [self.args.avd_name, "OK"] and target == current_id(), "Emulator ownership mismatch")
         self.transport_id = target
 
@@ -533,13 +548,28 @@ class Driver:
         except (OSError, ValueError) as exc:
             raise NotExercised(f"Peer observation unavailable: {path}") from exc
 
-    def snapshot(self, package=APP):
+    def snapshot(self, package=APP, *, first_fullscreen=False):
         self.check_deadline()
         raw = self.adb("exec-out", "uiautomator", "dump", "/dev/tty")
         start, end = raw.find("<?xml"), raw.rfind("</hierarchy>")
         require(start >= 0 and end >= start, "Accessibility dump has no complete hierarchy")
         xml = raw[start : end + len("</hierarchy>")]
         windows = self.adb("shell", "dumpsys", "window", "windows")
+        if "mCurrentFocus=" not in windows:
+            display = self.adb("shell", "dumpsys", "window", "displays")
+            focus = [line.strip() for line in display.splitlines() if line.strip().startswith("mCurrentFocus=")]
+            windows = "\n".join([*focus, windows])
+        if first_fullscreen and re.search(r"mCurrentFocus=Window\{\S+ u\d+ ImmersiveModeConfirmation\}", windows):
+            region = focused_window(windows, "ImmersiveModeConfirmation").intersect(self.screen)
+            if "fullscreen_hint_acknowledged" not in self.result:
+                system = Tree(xml, "com.android.systemui", region)
+                button = system.target("Got it")
+                require(system.has("Viewing full screen") and button is not None
+                        and button.get("class") == "android.widget.Button", "Unrecognized fullscreen confirmation")
+                x, y = system.bounds(button).center
+                self.adb("shell", "input", "tap", str(x), str(y))
+                self.result["fullscreen_hint_acknowledged"] = True
+            return None
         window = focused_window(windows, package).intersect(self.screen)
         tree = Tree(xml, package, window)
         require(any(tree.eligible(n) for n in tree.root.iter("node")), "Foreground package has no exported nodes")
@@ -552,9 +582,13 @@ class Driver:
                 time.monotonic() < self.hold_deadline, "120-second held-transfer interaction budget exhausted", Failure
             )
 
-    def wait_label(self, label, package=APP, *, error=NotExercised):
+    def wait_label(self, label, package=APP, *, error=NotExercised, first_fullscreen=False):
+        def observe():
+            snap = self.snapshot(package, first_fullscreen=True) if first_fullscreen else self.snapshot(package)
+            return snap if snap and snap[0].has(label) else None
+
         return self.budget.poll(
-            label, lambda: snap if (snap := self.snapshot(package))[0].has(label) else None, error=error
+            label, observe, error=error
         )
 
     def tap(self, label, package=APP, *, editable=False, scroll=False, require_ime_shown=False):
@@ -580,10 +614,12 @@ class Driver:
             require(scroll and attempt < 3, f"No visible unique target: {label}")
             require(xml != last_xml, "Dialog scroll did not change the live tree")
             last_xml = xml
-            # Only the date dialog's one exported vertical scroll container.
-            require(tree.has("Media date range"), "Date dialog scope unavailable for scroll")
+            if label == "Save to another folder":
+                require(tree.has("Close sheet") and tree.has(self.filename), "Captured media sheet unavailable")
+            else:
+                require(tree.has("Media date range"), "Date dialog scope unavailable for scroll")
             containers = [n for n in tree.root.iter("node") if tree.eligible(n) and n.get("scrollable") == "true"]
-            require(len(containers) == 1, "Ambiguous date-dialog scroll container")
+            require(len(containers) == 1, "Ambiguous dialog scroll container")
             area = tree.bounds(containers[0])
             x, _ = area.center
             span = area.bottom - area.top
@@ -683,12 +719,8 @@ class Driver:
         sizes = re.findall(r"(?:Physical|Override) size: (\d+)x(\d+)", self.adb("shell", "wm", "size"))
         require(sizes, "Display size unavailable")
         self.screen = Rect(0, 0, *map(int, sizes[-1]))
-        paths = self.adb("shell", "pm", "path", APP).strip().splitlines()
-        require(
-            len(paths) == 1 and re.fullmatch(r"package:/data/app/[A-Za-z0-9_=/+.-]+/base\.apk", paths[0]),
-            "Installed APK is split or unreadable",
-        )
-        installed_hash = self.adb("shell", "sha256sum", paths[0][8:]).split()[0]
+        base_apk = installed_base_path(self.adb("shell", "pm", "path", APP))
+        installed_hash = self.adb("shell", "sha256sum", base_apk).split()[0]
         require(installed_hash == apk_hash, "Installed base APK differs from input APK")
         launcher = self.adb(
             "shell",
@@ -713,9 +745,10 @@ class Driver:
             and f"versionName={identity['version_name']}" in package,
             "Installed version mismatch",
         )
-        uid = re.findall(r"\buserId=(\d+)\b", package)
-        require(len(set(uid)) == 1, "APK UID unavailable")
-        self.uid = uid[0]
+        packages = self.adb("shell", "pm", "list", "packages", "-U", "--user", "current", APP)
+        uid = re.fullmatch(r"package:" + re.escape(APP) + r"\s+uid:(\d+)", packages.strip())
+        require(uid, "APK UID unavailable for current user")
+        self.uid = uid.group(1)
         settings = {}
         for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             value = self.adb("shell", "settings", "get", "global", key).strip()
@@ -736,13 +769,14 @@ class Driver:
                 "display": sizes[-1],
                 "density": self.adb("shell", "wm", "density").strip(),
                 "fingerprint": self.adb("shell", "getprop", "ro.build.fingerprint").strip(),
-                "locale": self.adb("shell", "getprop", "persist.sys.locale").strip(),
+                "configuration": self.adb("shell", "am", "get-config").splitlines()[0],
                 "timezone": self.adb("shell", "getprop", "persist.sys.timezone").strip(),
                 "adb_version": self.adb("version").strip(),
                 "settings": settings,
             }
         )
-        require(identity["locale"].startswith("en"), "Only the ordinary English UI is supported")
+        require(re.match(r"^config: (?:mcc\d+-)?(?:mnc\d+-)?en(?:-|$)", identity["configuration"]),
+                "Only a verified primary English configuration is supported")
         self.write("identity.json", identity)
         self.start_log_window()
         self.adb(
@@ -838,11 +872,14 @@ class Driver:
         self.tap("Recent downloads")
         self.wait_label("No worklists or download records to show.")
         self.tap("Close")
+        # Compose does not expose a click on the already-selected default HTTP tab.
+        # Explicitly select the direct preset so the emulator host is not auto-detected as simulator mode.
+        self.tap("HTTPS")
         self.tap("HTTP")
         self.fill("Camera URL", f"http://10.0.2.2:{self.args.peer_port}")
         self.adb("shell", "input", "keyevent", "KEYCODE_BACK")
         self.tap("Connect")
-        self.wait_label("Capture photo")
+        self.wait_label("Capture photo", first_fullscreen=True)
         self.tap("Capture photo")
 
         def captured():
@@ -880,8 +917,9 @@ class Driver:
             "The exact captured JPEG preview has not been observed",
         )
         self.tap(f"Actions for {self.filename}")
-        self.wait_label("Save to another folder")
-        self.tap("Save to another folder")
+        self.stage = "save-original-menu"
+        self.wait_label("Close sheet")
+        self.tap("Save to another folder", scroll=True)
         self.stage = "create-document"
         activity = self.adb("shell", "dumpsys", "activity", "top")
         require(
