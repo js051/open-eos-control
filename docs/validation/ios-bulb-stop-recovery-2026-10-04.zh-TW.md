@@ -104,4 +104,8 @@ output directory 必須是尚不存在的新目錄。工具只讀取結果並匯
 
 ## 相容性與發布評估
 
+2026-11-29 補充（dev；限 iOS 直連 CCAPI）：[Apple Core 受驗 4876cdc9](https://github.com/js051/open-eos-control/actions/runs/46182750627/job/141095861948) 的兩個 loopback 相機都讀到了按壓命令。其一未回應標頭，另一個傳了部分回應後靜默；兩者在 30 秒觀察窗內均未完成，更未觀察到補償 release。這是測得的失敗，不是實體機身曝光持續 30 秒的證據。
+
+修正保留原本的 10 秒請求閒置與 120 秒整筆上限。持有中的快門使用單次傳送；收到標頭或非空回應資料更新閒置期限，真正靜默回報 timeout，使用者明確停止則維持 cancellation。按壓不重播；釋放未確認時保留責任，明確重試才可放開。驗收命令：在 macOS 的 `ios/OpenEOSCore` 執行 `swift test --filter URLSessionPendingBulbStopTests`。特別核對兩種靜默、持續有資料時的明確停止、以及 release 逾時後的單次重試。不據此推論 Bridge、Android 或實體 iPhone／EOS 已通過。
+
 v0.10.0 Development Preview 之上的既有流程 patch；本產品修正 PR 不改版本。是否進入 main 或發布 Preview 依各自 exact-head／provenance gate 判定，沒有新的實體驗證宣稱。Android Bridge PR #200 的結果不冒充本分支驗證。沒有實體 EOS／iPhone、其他機型或光學對焦新證據；永久斷線／process death 仍不能保證機身實際停止，使用者須檢查機身。

@@ -117,6 +117,7 @@ public protocol CameraHTTPTransport: Sendable {
     func sendMediaDelete(_ request: URLRequest) async throws -> CameraHTTPResponse
     func sendShootingSetting(_ request: URLRequest) async throws -> CameraHTTPResponse
     func sendCaptureConfiguration(_ request: URLRequest) async throws -> CameraHTTPResponse
+    func sendOwnedShutter(_ request: URLRequest) async throws -> CameraHTTPResponse
     func sendMaintenance(_ request: URLRequest) async throws -> CameraHTTPResponse
     func sendMaintenanceLiveViewFrame(_ request: URLRequest) async throws -> CameraHTTPResponse
     func sendLiveViewFrame(_ request: URLRequest) async throws -> CameraHTTPResponse
@@ -162,6 +163,10 @@ public extension CameraHTTPTransport {
 
     /// One bounded maintenance exchange; never replay a command after failure.
     func sendMaintenance(_ request: URLRequest) async throws -> CameraHTTPResponse {
+        try await send(request)
+    }
+
+    func sendOwnedShutter(_ request: URLRequest) async throws -> CameraHTTPResponse {
         try await send(request)
     }
 
@@ -355,6 +360,14 @@ public final class URLSessionCameraHTTPTransport: CameraHTTPTransport, @unchecke
 
     public func sendMaintenance(_ request: URLRequest) async throws -> CameraHTTPResponse {
         try await CameraHTTPMaintenanceTask(configuration: streamConfiguration).run(request)
+    }
+
+    public func sendOwnedShutter(_ request: URLRequest) async throws -> CameraHTTPResponse {
+        guard ["POST", "PUT"].contains(request.httpMethod ?? "") else {
+            throw CCAPIError.invalidResponse("Invalid owned shutter command.")
+        }
+        return try await CameraHTTPMaintenanceTask(configuration: streamConfiguration,
+            enforceResponseIdleTimeout: true).run(request)
     }
 
     public func sendLiveViewFrame(_ request: URLRequest) async throws -> CameraHTTPResponse {

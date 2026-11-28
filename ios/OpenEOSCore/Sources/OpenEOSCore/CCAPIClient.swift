@@ -2259,7 +2259,7 @@ public actor CCAPIClient: CameraForegroundMediaReading {
             request.timeoutInterval = 15
             response = try await transport.sendMaintenance(request)
         } else {
-            response = try await transport.send(request)
+            response = try await transport.sendOwnedShutter(request)
         }
         try validate(response, request: request)
         if release.simulator { _ = try decodeJSONObject(response.body) }

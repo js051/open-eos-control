@@ -72,6 +72,36 @@ final class URLSessionPendingBulbStopTests: XCTestCase {
         }
     }
 
+    func testSilentReleaseRetainsDutyUntilExplicitRetryOnTheSameEndpoint() async throws {
+        let endpoint = try XCTUnwrap(PendingBulbWireEndpoint.variants.first { $0.method == "PUT" })
+        let peer = try PendingBulbWirePeer(endpoint: endpoint, silentFirstRelease: true)
+        defer { XCTAssertTrue(peer.stop()) }
+        peer.completeBody()
+        peer.completeRelease()
+        let client = try CCAPIClient(baseURL: peer.baseURL, mode: .camera,
+                                     transport: PendingBulbWireTransport())
+        _ = try await client.startBulbExposure()
+        let stop = PendingBulbWireJob("Silent release reports a timeout") {
+            try await client.retryShutterRelease()
+        }
+        defer { stop.cancel() }
+        await fulfillment(of: [peer.releaseReceived], timeout: 3)
+        await fulfillment(of: [stop.finished], timeout: 30)
+        guard stop.isFinished else { return }
+        XCTAssertThrowsError(try stop.value()) { XCTAssertEqual(($0 as? URLError)?.code, .timedOut) }
+        let uncertain = await client.shutterReleaseState()
+        XCTAssertTrue(uncertain.releaseRequired)
+        XCTAssertTrue(uncertain.releaseUnconfirmed)
+        XCTAssertEqual(peer.requests().shutterActions, ["full_press", "release"])
+        try await client.retryShutterRelease()
+        let settled = await client.shutterReleaseState()
+        XCTAssertEqual(settled, .idle)
+        let writes = peer.requests().filter(\.isMutation)
+        XCTAssertEqual(writes.shutterActions, ["full_press", "release", "release"])
+        XCTAssertTrue(writes.allSatisfy { $0.path == endpoint.manualPath && $0.method == "PUT" && $0.autofocus == false })
+        XCTAssertTrue(peer.errors().isEmpty)
+    }
+
     func testExplicitStopCancelsPendingDirectStartForBothAdvertisedMethods() async throws {
         for endpoint in PendingBulbWireEndpoint.variants {
             try await checkDirect(endpoint, close: false, loseRelease: false)
@@ -335,6 +365,10 @@ private struct PendingBulbWireTransport: CameraHTTPTransport {
         try await recordingStartOutcome(request) { try await underlying.sendMaintenance(request) }
     }
 
+    func sendOwnedShutter(_ request: URLRequest) async throws -> CameraHTTPResponse {
+        try await recordingStartOutcome(request) { try await underlying.sendOwnedShutter(request) }
+    }
+
     func sendConnectionLifecycle(_ request: URLRequest) async throws -> CameraHTTPResponse {
         try await recordingStartOutcome(request) { try await underlying.sendConnectionLifecycle(request) }
     }
@@ -503,12 +537,14 @@ private final class PendingBulbWirePeer: @unchecked Sendable {
     var paddingSent: Int { locked { padded } }
     private let pressReply: PendingBulbPressReply
     private let failedReleases: Int
+    private let silentFirstRelease: Bool
     private static let maximumHold: TimeInterval = 8
     private static let paddingBytes = 256
     private static let directStartBody = Data("{}".utf8)
 
     init(endpoint: PendingBulbWireEndpoint? = nil, failedReleases: Int = 0,
-         pressReply: PendingBulbPressReply = .ordinary) throws {
+         pressReply: PendingBulbPressReply = .ordinary, silentFirstRelease: Bool = false) throws {
+        self.silentFirstRelease = silentFirstRelease
         self.pressReply = pressReply
         self.failedReleases = failedReleases
         self.endpoint = endpoint
@@ -668,11 +704,7 @@ private final class PendingBulbWirePeer: @unchecked Sendable {
         if pressReply != .silentBeforeHeaders { try sendAll(Data(headers.utf8) + json, socket) }
         pressReceived.fulfill()
         if pressReply == .silentBeforeHeaders || pressReply == .silentAfterPrefix {
-            condition.lock()
-            defer { condition.unlock() }
-            let deadline = Date().addingTimeInterval(45)
-            while !stopped, Date() < deadline { _ = condition.wait(until: deadline) }
-            if !stopped { failures.append("Silent peer expired before test teardown") }
+            waitSilentlyUntilTeardown()
             return
         }
         let began = DispatchTime.now().uptimeNanoseconds
@@ -701,12 +733,21 @@ private final class PendingBulbWirePeer: @unchecked Sendable {
         }
     }
 
+    private func waitSilentlyUntilTeardown() {
+        condition.lock()
+        defer { condition.unlock() }
+        let deadline = Date().addingTimeInterval(45)
+        while !stopped, Date() < deadline { _ = condition.wait(until: deadline) }
+        if !stopped { failures.append("Silent peer expired before test teardown") }
+    }
+
     private func releaseResponse(_ socket: Int32, bridge: Bool, ownerID: String? = nil) throws {
         condition.lock()
         releaseCount += 1
         let attempt = releaseCount
         condition.unlock()
         if attempt == 1 { releaseReceived.fulfill() }
+        if attempt == 1, silentFirstRelease { waitSilentlyUntilTeardown(); return }
         condition.lock()
         let deadline = Date().addingTimeInterval(Self.maximumHold)
         while !stopped, !releaseOpen, Date() < deadline { _ = condition.wait(until: deadline) }
