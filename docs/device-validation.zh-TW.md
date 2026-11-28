@@ -76,7 +76,9 @@ python scripts/validation/verify_diagnostic_report.py diagnostic-report-r6m3.txt
 本機可執行：
 
 ```powershell
-python -m unittest discover -s scripts/validation/tests -p "test_*.py"
+python -X utf8 -m unittest discover -s scripts/validation/tests -p "test_*.py"
 ```
+
+指定 UTF-8 後，繁中 Windows 也能正確讀取測試使用的文字。契約與對焦驗收中固定雜湊的檔案由 Git 以 LF 取出，不受全域換行設定影響；不要為了本機 checkout 而重算基準雜湊。
 
 CI 也會執行相同測試。verifier 測試通過只能證明驗證工具本身，不能證明相機能力；實體來源報告與明確人工確認仍不可省略。

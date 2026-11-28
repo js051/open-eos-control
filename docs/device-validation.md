@@ -76,7 +76,9 @@ Use `--format json` for automation. Exit code 0 means every schema, privacy, fre
 Run the verifier tests locally with:
 
 ```powershell
-python -m unittest discover -s scripts/validation/tests -p "test_*.py"
+python -X utf8 -m unittest discover -s scripts/validation/tests -p "test_*.py"
 ```
+
+The UTF-8 switch also works on non-English Windows installations. Git checks out the byte-pinned contract and focus evidence inputs with LF regardless of your global line-ending setting; do not regenerate the checksums to match a local checkout.
 
 CI runs the same suite. A passing verifier test proves the evidence tooling, not a camera capability; the physical source report and explicit confirmations remain required.

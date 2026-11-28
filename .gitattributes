@@ -1,0 +1,8 @@
+# Consumers compare the actual contract bytes, not parsed JSON or normalized text.
+/contracts/**/*.json text eol=lf
+/contracts/camera-import/v1/README*.md text eol=lf
+/contracts/camera-import/v1/VERSION text eol=lf
+
+# The focus guard hashes the original receipt and extracts from this exact source.
+/docs/validation/focus-ack-receipts-2026-10-17.json text eol=lf
+/android/app/src/main/java/dev/openeos/control/data/CcapiClient.kt text eol=lf
