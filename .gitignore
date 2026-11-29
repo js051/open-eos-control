@@ -35,6 +35,10 @@ diagnostic-report*
 diagnostics-report*
 open-eos-diagnostic*
 
+# Raw validation screenshots, logs, and per-run evidence belong outside Git (e.g., ephemeral CI artifacts or local scratch storage)
+docs/validation/evidence/
+docs/validation/assets/
+
 # Apple / Swift
 .build/
 DerivedData/

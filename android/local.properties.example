@@ -1,1 +1,4 @@
-sdk.dir=C\:\\Users\\jason\\AppData\\Local\\Android\\Sdk
+# Copy this file to android/local.properties and set your local Android SDK path.
+# Windows example: sdk.dir=C\:\\Users\\<username>\\AppData\\Local\\Android\\Sdk
+# macOS example:   sdk.dir=/Users/<username>/Library/Android/sdk
+sdk.dir=/path/to/Android/Sdk
