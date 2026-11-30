@@ -8,10 +8,14 @@
 
 # Workspace Layout
 
-- Treat `C:\dev` as a container for independent project roots only.
-- Keep every Open EOS Control worktree, research file, helper tool, log, build environment, and temporary artifact under `C:\dev\open-eos-control`.
-- Create additional Git worktrees under `C:\dev\open-eos-control\.codex\worktrees`; never create sibling `open-eos-control-*` directories directly under `C:\dev`.
-- Inspect `git worktree list` and existing branches before creating a worktree. Reuse the worktree for an active task instead of creating another branch for the same objective.
+- Keep worktrees, helper tools, logs, build caches, and temporary artifacts isolated inside ignored local directories rather than creating untracked clutter next to the repository root.
+- Inspect `git worktree list` and existing branches before creating a new worktree, and reuse the existing worktree for an active task when applicable.
+
+# Validation Artifact Hygiene
+
+- This is a public open-source repository. Never commit bulk verification outputs, single-run logs (`.log`, `.jsonl`, compiler/JUnit `.txt` dumps), temporary browser/UI screenshots (`.png`, `.jpg`), or `docs/validation/evidence/` and `docs/validation/assets/` bundles into Git.
+- Keep only concise, reproducible Markdown summaries and minimal automated contract fixtures in the repository.
+- Store raw validation bundles, screenshots, and full execution logs outside this repository (for example, as ephemeral CI run artifacts or in local scratch storage).
 
 # Delivery States
 
@@ -28,7 +32,7 @@
 # Decision Integrity
 
 - Treat user proposals, questions, and preferred answers as product input, not as evidence that a technical conclusion is true.
-- State the evidence-based recommendation before changing version, merge, release, validation, or completion status. A follow-up such as `要進版了?`, `不用進版?`, or `是不是該發版?` requests a fresh assessment; it does not supply the answer.
+- State the evidence-based recommendation before changing version, merge, release, validation, or completion status. A release-readiness or version-bump question requests a fresh assessment; it does not supply the answer.
 - The user controls product priority, scope, pause/stop decisions, and whether a ready build is wanted now. Conversation cannot override failed checks, convert missing physical-device evidence into validation, permit unsupported device claims, change Semantic Versioning classification, or alter the delivery-state definitions above.
 - When challenged, re-check the repository, exact CI SHA, release assets, and device evidence. Change the recommendation only when the evidence or explicit product constraint changed, and name that change instead of mirroring the latest wording.
 - Never weaken a blocker to agree with an expected outcome. If an explicitly requested release is not ready, fix the blocker when feasible or report that the release is being held and why.
