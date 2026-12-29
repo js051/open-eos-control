@@ -758,6 +758,7 @@
     <string name="serein_retry_failed">只重試失敗的 %1$d 張</string>
     <string name="serein_review_omitted">未列入：%1$s</string>
     <string name="serein_review_saved_label">手機 · %1$s</string>
+    <string name="serein_review_same_name">第 %1$d 張 · %2$s\n%3$s</string>
     <string name="serein_review_interrupted">交接已中斷，沒有自動重傳。再次傳送前請先在 Serein 確認結果。</string>
     <string name="serein_review_no_items">沒有可傳送的原檔</string>
     <string name="serein_review_size">原檔合計：%1$s</string>

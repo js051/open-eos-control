@@ -238,7 +238,8 @@ internal class CameraImportHandoffStorage(
         )
         val stagedUri = contentUri(destination)
         return StagedItem(CameraImportAndroidHandoffItemV1(descriptor,
-            listOf(CameraImportPlatformRepresentationV1(CameraImportRepresentation.ORIGINAL, stagedUri.toString()))), stagedUri)
+            listOf(CameraImportPlatformRepresentationV1(CameraImportRepresentation.ORIGINAL, stagedUri.toString()))),
+            stagedUri, item.id)
     }
 
     suspend fun prepare(
@@ -249,6 +250,7 @@ internal class CameraImportHandoffStorage(
         onProgress: (CameraMediaTransferProgress) -> Unit,
         reservation: CameraImportStagingReservation = reserveLocalSession(),
         savedOriginals: Map<String, SavedCameraOriginal> = emptyMap(),
+        companionIds: Set<String> = emptySet(),
         download: suspend (
             item: CameraMediaItem,
             destination: OutputStream,
@@ -291,7 +293,7 @@ internal class CameraImportHandoffStorage(
                         download = download,
                     )
                 }
-                commitSession(sessionDirectory, sessionId, providerVersion, staged)
+                commitSession(sessionDirectory, sessionId, providerVersion, staged, companionIds)
             }
         } catch (failure: Throwable) {
             // The caller owns this reservation before the job starts. Protect the IO return
@@ -403,6 +405,7 @@ internal class CameraImportHandoffStorage(
             checksum = checksum,
         )
         return StagedItem(
+            sourceId = item.id,
             contentUri = contentUri,
             handoffItem = CameraImportAndroidHandoffItemV1(
                 descriptor = descriptor,
@@ -421,12 +424,14 @@ internal class CameraImportHandoffStorage(
         sessionId: String,
         providerVersion: String,
         staged: List<StagedItem>,
+        companionIds: Set<String> = emptySet(),
     ): CameraImportHandoffSession {
         currentCoroutineContext().ensureActive()
         val items = staged.map(StagedItem::handoffItem)
-        // A single item or several candidates with the same stem do not prove a pair.
-        val pairs = items.groupBy { it.descriptor.captureGroupHint }.filterValues { group ->
-            group.size == 2 && group.map { it.descriptor.mediaKind }.toSet() ==
+        // Both must be unique in the original selection AND present in this exact handoff.
+        val pairs = staged.groupBy { it.handoffItem.descriptor.captureGroupHint }.filter { (key, group) ->
+            key != null && group.size == 2 && group.all { it.sourceId in companionIds } &&
+                group.map { it.handoffItem.descriptor.mediaKind }.toSet() ==
                 setOf(CameraImportMediaKind.RAW, CameraImportMediaKind.JPEG)
         }
         val manifest = CameraImportAndroidHandoffManifestV1(
@@ -521,6 +526,7 @@ internal class CameraImportHandoffStorage(
     private data class StagedItem(
         val handoffItem: CameraImportAndroidHandoffItemV1,
         val contentUri: Uri,
+        val sourceId: String,
     )
 
     companion object {
@@ -587,6 +593,7 @@ internal fun CameraMediaItem.opaqueStorageId(cameraId: String): String {
 
 /** Only a candidate within this selection. It is never an identity or a duplicate check. */
 internal fun CameraMediaItem.companionKey(): String? {
+    val storage = storageScope?.takeIf(String::isNotBlank) ?: return null
     val directory = folder?.id?.takeIf(String::isNotBlank) ?: return null
     val filename = name.substringAfterLast('/').substringAfterLast('\\').lowercase()
     if (filename.substringAfterLast('.', "") !in setOf("jpg", "jpeg", "cr2", "cr3")) return null
@@ -596,7 +603,7 @@ internal fun CameraMediaItem.companionKey(): String? {
         is MediaCaptureDate.Floating -> date.value.toString()
         else -> return null
     }
-    return listOf(storageScope.orEmpty(), directory, time, stem).joinToString("") { "${it.length}:$it" }
+    return listOf(storage, directory, time, stem).joinToString("") { "${it.length}:$it" }
 }
 
 internal fun CameraMediaItem.toImportDescriptor(

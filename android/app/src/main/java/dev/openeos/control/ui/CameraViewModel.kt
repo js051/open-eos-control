@@ -3373,7 +3373,7 @@ class CameraViewModel(
                 reportMediaPickerError(context, R.string.serein_review_changed)
                 return
             }
-            prepareCameraImport(context, items, local)
+            prepareCameraImport(context, items, local, plan.companionIds)
         }
         handoffOwner.state.value.active?.let { importReview.submitted(it.token, plan) }
     }
@@ -3417,6 +3417,7 @@ class CameraViewModel(
         context: Context,
         selectedItems: List<CameraMediaItem>,
         originals: Map<String, SavedCameraOriginal>,
+        companionIds: Set<String>,
     ) {
         val state = _uiState.value
         if (selectedItems.isEmpty() || state.previewMode || state.isBusy(CameraOperation.MEDIA) ||
@@ -3444,6 +3445,7 @@ class CameraViewModel(
                 val session = storage.prepare(
                     items = selectedItems, camera = camera, providerVersion = appContext.installedVersionName(),
                     savedOriginals = originals,
+                    companionIds = companionIds,
                     reservation = reservation,
                     onItem = { index, total, name ->
                         if (handoffOwner.owns(lease.token, CameraImportHandoffPhase.PREPARING)) updateCamera {

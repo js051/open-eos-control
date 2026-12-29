@@ -70,6 +70,38 @@ class CameraImportPlanTest {
         assertNull(review.state.value)
     }
 
+    @Test fun sameNameReviewKeepsOriginalPositionsAcrossCardsOmissionsAndRetries() {
+        val a = photo("A.JPG")
+        val b = ImportPhoto(a.item.copy(id = "b", storageScope = "second", name = "a.jpg"))
+        val both = planCameraImport(listOf(a, b), receiver, 1L)
+        assertTrue(both.requiresReview)
+        assertEquals(mapOf(a to 1, b to 2), both.sameNamePositions)
+        assertTrue(both.companionIds.isEmpty())
+        val retry = requireNotNull(both.after(CameraImportReceiptSummary(0, 1, 1, 0, setOf(1))))
+        assertEquals(listOf(b), retry.current)
+        assertEquals(2, retry.sameNamePositions[b])
+        val excluded = ImportPhoto(a.item.copy(id = "c", sizeBytes = 0L))
+        val partial = planCameraImport(listOf(excluded, b), receiver, 1L)
+        assertEquals(listOf(excluded), partial.excluded)
+        assertEquals(mapOf(excluded to 1, b to 2), partial.sameNamePositions)
+        assertFalse(planCameraImport(listOf(a, photo("B.JPG")), receiver, 1L).requiresReview)
+    }
+
+    @Test fun anAmbiguousOrUnscopedPairCannotBecomeUniqueInASmallerBatch() {
+        val raw = photo("A.CR3")
+        val jpeg = photo("A.JPG")
+        val second = photo("A.JPEG")
+        val plan = planCameraImport(listOf(raw, jpeg, second), receiver, 1L)
+        assertEquals(listOf(raw, jpeg), plan.current)
+        assertTrue(plan.companionIds.isEmpty())
+        val unique = planCameraImport(listOf(raw, jpeg), receiver, 1L)
+        assertEquals(setOf("A.CR3", "A.JPG"), unique.companionIds)
+        for (unknown in listOf(null, "", " ")) {
+            val unscoped = listOf(raw, jpeg).map { ImportPhoto(it.item.copy(storageScope = unknown)) }
+            assertTrue(planCameraImport(unscoped, receiver, 1L).companionIds.isEmpty())
+        }
+    }
+
     @Test fun savedHandlesAreBoundToOneSessionPublicationAndExactSource() {
         val index = SessionOriginals()
         val a = photo("A.JPG").item
@@ -92,5 +124,6 @@ class CameraImportPlanTest {
     private fun photo(name: String, size: Long? = 4L) = ImportPhoto(CameraMediaItem(
         name, name, if (name.endsWith("MP4")) "video" else "image", sizeBytes = size,
         captureTime = "2026-01-01T00:00:00Z", folder = CameraMediaFolder("one", "one"),
+        storageScope = "first",
     ))
 }

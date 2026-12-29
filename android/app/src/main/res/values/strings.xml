@@ -1008,6 +1008,7 @@
     <string name="serein_retry_failed">Retry %1$d failed</string>
     <string name="serein_review_omitted">Not sent: %1$s</string>
     <string name="serein_review_saved_label">Saved · %1$s</string>
+    <string name="serein_review_same_name">#%1$d · %2$s\n%3$s</string>
     <string name="serein_review_interrupted">The handoff was interrupted. Check Serein before sending again. No transfers were restarted.</string>
     <string name="serein_review_no_items">No compatible originals</string>
     <string name="serein_review_size">Originals: %1$s</string>

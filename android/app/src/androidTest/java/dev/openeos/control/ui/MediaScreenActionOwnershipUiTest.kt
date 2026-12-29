@@ -25,6 +25,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import dev.openeos.control.R
+import dev.openeos.control.data.CameraMediaFolder
 import dev.openeos.control.data.CameraMediaItem
 import dev.openeos.control.data.CameraFeature
 import java.io.ByteArrayOutputStream
@@ -39,6 +40,31 @@ class MediaScreenActionOwnershipUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val item = CameraMediaItem("reused-exact-id", "SYNTHETIC.JPG", "image", previewAvailable = true)
     private fun text(id: Int, vararg args: Any) = compose.activity.getString(id, *args)
+
+    @Test fun sameNameReviewKeepsTheFailedCardAndOriginalNumberOnRetry() {
+        val profile = requireNotNull(parseImportProfile("formats=jpeg;editable=jpeg;maxItems=2"))
+        val originals = (1..2).map { number ->
+            ImportPhoto(item.copy(id = "file-$number", storageScope = "ccapi:card$number", sizeBytes = 4L,
+                folder = CameraMediaFolder("private-$number", "card$number/DCIM")))
+        }
+        val plan = planCameraImport(originals, profile, 1L)
+        val current = mutableStateOf(plan)
+        compose.setContent {
+            MaterialTheme {
+                CameraImportReviewDialog(current.value, onConfirm = {
+                    current.value = requireNotNull(plan.after(CameraImportReceiptSummary(1, 0, 1, 0, setOf(1))))
+                }, onDismiss = {})
+            }
+        }
+        val first = text(R.string.serein_review_same_name, 1, item.name, "card1/DCIM")
+        val second = text(R.string.serein_review_same_name, 2, item.name, "card2/DCIM")
+        compose.onNodeWithText(first).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(second).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("import-review-confirm").performClick()
+        compose.onNodeWithText(first).assertDoesNotExist()
+        compose.onNodeWithText(second).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.serein_retry_failed, 1)).assertIsDisplayed()
+    }
 
     @Test fun returningToTheSameCameraKeepsTheSortedGridAndSelection() {
         val fixtures = (60 downTo 1).map { index ->
