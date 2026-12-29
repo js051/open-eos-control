@@ -122,6 +122,41 @@ async function assertInformationalToastHitTesting(browser) {
   }
 }
 
+// As in the ISO receipt test, observe the native response before Chromium can
+// discard its CDP copy. Never fetch a second time, especially for REC writes.
+async function observeRecordingJson(page, method, suffix) {
+  await page.evaluate(({ method, suffix }) => {
+    const original = window.fetch;
+    window.__recordingReceipt = null;
+    window.fetch = function (input, init) {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+      const verb = init?.method || (input instanceof Request ? input.method : "GET");
+      const sent = original.call(this, input, init);
+      if (url.origin === location.origin && verb === method &&
+          /^\/v1\/session\/[^/]+(\/.+)$/.exec(url.pathname)?.[1] === suffix) {
+        window.fetch = original;
+        sent.then(async response => {
+          const body = await response.clone().json();
+          window.__recordingReceipt = { url: response.url, status: response.status, body };
+        }).catch(() => { window.__recordingReceipt = { failed: true }; });
+      }
+      return sent;
+    };
+  }, { method, suffix });
+  return async response => {
+    assert.equal(response.request().method(), method);
+    await page.waitForFunction(() => window.__recordingReceipt !== null);
+    return page.evaluate(({ url, status }) => {
+      const receipt = window.__recordingReceipt;
+      delete window.__recordingReceipt;
+      if (!receipt || receipt.failed || receipt.url !== url || receipt.status !== status) {
+        throw new Error("Missing or mismatched native recording response");
+      }
+      return receipt.body;
+    }, { url: response.url(), status: response.status() });
+  };
+}
+
 async function run() {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
@@ -476,13 +511,14 @@ async function run() {
       // This Canon-shaped peer does not implement a verified fresh recording
       // reader. A command receipt remains useful even when legacy status fails.
       const navigationCountBeforeStart = pageLifecycle.mainFrameNavigations;
+      const readStart = await observeRecordingJson(page, "POST", "/recording/start/outcome");
       const startResponse = page.waitForResponse(response => response.url().endsWith("/recording/start/outcome"));
       await page.click("#shutter-button");
       const startResult = await startResponse;
       assert.equal(startResult.status(), 200);
       let startOutcome;
       try {
-        startOutcome = await startResult.json();
+        startOutcome = await readStart(startResult);
       } catch (error) {
         // Only safe synthetic metadata; a diagnostic failure must not hide the original error.
         try {
@@ -533,19 +569,21 @@ async function run() {
       assert.equal(startOutcome.responseEvidence, "response-received");
       assert.equal(startOutcome.observation.observationEvidence, "unavailable");
       assert.equal(startOutcome.observation.recording, null);
-      await page.waitForFunction(label => document.querySelector("#shutter-button")?.getAttribute("aria-label") === label,
-        stopUnknown);
+      await page.waitForFunction(({ label, text }) =>
+        document.querySelector("#shutter-button")?.getAttribute("aria-label") === label &&
+        document.querySelector("#operation-state")?.textContent === text, { label: stopUnknown, text: responseOnly });
       await assertActionable(page, "#shutter-button");
       assert.equal(await page.isDisabled("#photo-mode-button"), true);
       assert.equal(await page.locator("#record-indicator").isHidden(), true);
       assert.deepEqual((await cameraState()).commands.slice(beforeRecording), [
         ["POST", "/ccapi/ver100/shooting/control/recbutton", {action:"start"}],
       ], "A Start receipt never causes automatic REC replay");
+      const readStop = await observeRecordingJson(page, "POST", "/recording/stop/outcome");
       const stopResponse = page.waitForResponse(response => response.url().endsWith("/recording/stop/outcome"));
       await page.click("#shutter-button");
       const stopResult = await stopResponse;
       assert.equal(stopResult.status(), 200);
-      const stopOutcome = await stopResult.json();
+      const stopOutcome = await readStop(stopResult);
       assert.equal(stopOutcome.responseEvidence, "response-received");
       assert.equal(stopOutcome.observation.observationEvidence, "unavailable");
       assert.equal(stopOutcome.observation.recording, null);
@@ -556,9 +594,10 @@ async function run() {
       assert.equal(await page.locator("#latest-media-retry").isHidden(), true,
         "A Stop receipt cannot authorize stopped-video review");
       await configure({ drop_status: false });
+      const readObservation = await observeRecordingJson(page, "GET", "/recording/observation");
       const observed = page.waitForResponse(response => response.url().endsWith("/recording/observation"));
       await page.locator("#recording-lifecycle-history button").first().click();
-      assert.equal((await (await observed).json()).observationEvidence, "unavailable");
+      assert.equal((await readObservation(await observed)).observationEvidence, "unavailable");
       await page.click("#refresh-button");
       await page.waitForFunction(label => document.querySelector("#shutter-button")?.getAttribute("aria-label") === label,
         recordLabel);
@@ -582,10 +621,11 @@ async function run() {
           !document.querySelector("#shutter-button").disabled, stopUnknown);
         assert.equal((await cameraState()).recording, true, "Independent peer applied Start before losing the reply");
         assert.equal(await page.isDisabled("#photo-mode-button"), true);
+        const readStatus = await observeRecordingJson(page, "GET", "/status");
         const statusRead = page.waitForResponse(response => response.url().endsWith("/status"));
         await page.click("#refresh-button");
         const statusResult = await statusRead;
-        assert.equal((await statusResult.json()).recording, lostHop === "bridge",
+        assert.equal((await readStatus(statusResult)).recording, lostHop === "bridge",
           "Camera-hop loss leaves the old false ACK cache; Bridge-hop loss has a true ACK cache");
         await page.waitForFunction(label => document.querySelector("#shutter-button")?.getAttribute("aria-label") === label &&
           !document.querySelector("#shutter-button").disabled, stopUnknown);
