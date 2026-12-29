@@ -2,7 +2,7 @@
 """Run a child command only while the Android window observer remains usable.
 
 This guard does not interpret or rewrite test results. It detects only a currently
-focused SystemUI ANR dialog, not historical ANR text or a general log occurrence.
+focused SystemUI or Launcher3 ANR dialog, not historical ANR text or log entries.
 """
 
 from __future__ import annotations
@@ -28,9 +28,9 @@ OBSERVATION_ERROR_EXIT = 87
 POLL_SECONDS = 5.0
 ADB_TIMEOUT_SECONDS = 5.0
 CAPTURE_LIMIT_BYTES = 16 * 1024 * 1024
-FOCUSED_SYSTEMUI_ANR = re.compile(
+FOCUSED_SYSTEM_ANR = re.compile(
     r"^\s*mCurrentFocus\s*=\s*Window\{[^}\r\n]*"
-    r"\bApplication Not Responding: com\.android\.systemui(?=[\s}])[^}\r\n]*\}\s*$"
+    r"\bApplication Not Responding: com\.android\.(?P<component>systemui|launcher3)(?=[\s}])[^}\r\n]*\}\s*$"
 )
 
 
@@ -46,7 +46,7 @@ class CommandCapture:
 class Observation:
     observed_at: str
     window_text: str
-    focused_anr: str | None = None
+    focused_anr: re.Match[str] | None = None
     error: str | None = None
 
 
@@ -54,12 +54,12 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def focused_systemui_anr(window_text: str) -> str | None:
-    """Return the original current-focus line, never a matching historical line."""
-    return next(
-        (line for line in window_text.splitlines() if FOCUSED_SYSTEMUI_ANR.fullmatch(line)),
-        None,
-    )
+def focused_system_anr(window_text: str) -> re.Match[str] | None:
+    """Preserve the exact current-focus line and its allowlisted system component."""
+    for line in window_text.splitlines():
+        if match := FOCUSED_SYSTEM_ANR.fullmatch(line):
+            return match
+    return None
 
 
 def stop_process_group(
@@ -169,16 +169,17 @@ def observe_device(
         line for line in text.splitlines()
         if re.match(r"^\s*(mCurrentFocus|mFocusedApp|mTopFocusedDisplayId)\s*=", line)
     )
-    return Observation(utc_now(), focus_text, focused_systemui_anr(text), error)
+    return Observation(utc_now(), focus_text, focused_system_anr(text), error)
 
 
 def collect_diagnostics(
     evidence_dir: Path,
+    component: str,
     runner: Callable[[Sequence[str], float], CommandCapture] = run_capture,
 ) -> dict:
     results = {}
     for name, command in (
-        ("systemui-anr.png", ["adb", "exec-out", "screencap", "-p"]),
+        (f"{component}-anr.png", ["adb", "exec-out", "screencap", "-p"]),
         ("lastanr.txt", ["adb", "shell", "dumpsys", "activity", "lastanr"]),
     ):
         try:
@@ -229,7 +230,7 @@ def run_guard(
     evidence_dir: Path,
     *,
     observe: Callable[[], Observation] = observe_device,
-    collect: Callable[[Path], dict] = collect_diagnostics,
+    collect: Callable[[Path, str], dict] = collect_diagnostics,
     start: Callable[[Sequence[str]], subprocess.Popen] = start_child,
     stop: Callable[[subprocess.Popen], list[str]] = stop_process_group,
     monotonic: Callable[[], float] = time.monotonic,
@@ -278,12 +279,12 @@ def run_guard(
             print(f"Android device health {observation.observed_at}: observation error: "
                   f"{observation.error}", file=sys.stderr, flush=True)
             if observation.focused_anr is not None:
-                print(observation.focused_anr, file=sys.stderr, flush=True)
+                print(observation.focused_anr.string, file=sys.stderr, flush=True)
             stop_owned()
             write_report(evidence_dir, report, observation)
             return OBSERVATION_ERROR_EXIT
         if observation.focused_anr is None:
-            report["last_observation"] = "no_detected_focused_systemui_anr"
+            report["last_observation"] = "no_detected_focused_system_anr"
             if not write_report(evidence_dir, report, observation):
                 report.update(outcome="environment_observation_error",
                               error="unable to persist window observation", exit_code=OBSERVATION_ERROR_EXIT,
@@ -294,16 +295,17 @@ def run_guard(
                 write_report(evidence_dir, report)
                 return OBSERVATION_ERROR_EXIT
             return None
-        report.update(outcome="unhealthy", reason="focused_systemui_anr",
-                      focused_window=observation.focused_anr, exit_code=UNHEALTHY_EXIT)
-        print(f"Android device health {observation.observed_at}: focused SystemUI ANR; "
-              f"{observation.focused_anr}", file=sys.stderr, flush=True)
+        component = observation.focused_anr["component"]
+        report.update(outcome="unhealthy", reason=f"focused_{component}_anr",
+                      focused_window=observation.focused_anr.string, exit_code=UNHEALTHY_EXIT)
+        print(f"Android device health {observation.observed_at}: focused {component} ANR; "
+              f"{observation.focused_anr.string}", file=sys.stderr, flush=True)
         # Preserve the original observation before any slow diagnostic action.
         if not write_report(evidence_dir, report, observation):
             report["evidence_error"] = "unable to persist original ANR observation"
         stop_owned()
         try:
-            report["diagnostics"] = collect(evidence_dir)
+            report["diagnostics"] = collect(evidence_dir, component)
         except Exception as exc:
             report["diagnostics"] = {"error": f"diagnostic collection failed: {exc}"}
         report["finished_at"] = utc_now()

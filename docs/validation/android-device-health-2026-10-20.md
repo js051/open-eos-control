@@ -1,5 +1,27 @@
 # Android device environment health guard
 
+## Pull request jobs
+
+On the [first API 36 attempt for #250](https://github.com/js051/open-eos-control/actions/runs/52585996181/attempts/1),
+56 retained focus samples across about 42 minutes showed the same blocking
+Launcher3 ANR. This identifies the focused dialog, not its cause. None of
+the interrupted cases can be counted as passes.
+
+The standard API 34 and 36 PR jobs build the two APKs before emulator startup
+and run the full simulator-required test command under the same observer.
+Both workflows now recognize a **current** System UI or Launcher3 ANR.
+The existing supplemental workflow is not rearmed. No tests are filtered,
+retried or dismissed. Prebuilding reduces concurrent work, not the test set;
+it is not a claim that the underlying ANR is fixed.
+
+Inspect `android-device-health/device-health.json` in the job's existing
+artifact. Exit 86 identifies the focused component (`focused_systemui_anr`
+or `focused_launcher3_anr`); exit 87 indicates an observation or evidence
+failure. Ordinary child failures keep their exit status. Check the report
+outcome and existing test results together. Do not infer success from a
+missing report or partial XML. Reproduce locally on Linux without a device:
+`python3 -m unittest discover -s scripts/ci/tests -p test_android_device_preflight.py`.
+
 ## Evidence and purpose
 
 The third supplemental device run, [39399454712](https://github.com/js051/open-eos-control/actions/runs/39399454712),
@@ -22,8 +44,8 @@ this edit does not authorize another device attempt.
 ## Failure and evidence contract
 
 - Inspect the current focused window before starting the test command and
-  periodically while it runs. Only the exact System UI ANR window signal
-  qualifies; historical log text and unrelated app ANRs do not.
+  periodically while it runs. Only the exact System UI or Launcher3 ANR
+  window signal qualifies; historical log text and unrelated app ANRs do not.
 - On detection, preserve the focus snapshot, observation time in UTC,
   a best-effort screenshot, and bounded last-ANR diagnostics. Diagnostic
   capture failures remain visible and cannot convert the failure to success.

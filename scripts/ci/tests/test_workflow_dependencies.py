@@ -128,6 +128,7 @@ class WorkflowDependencyTests(unittest.TestCase):
 
     def test_android_ui_tracks_only_its_actual_instrumentation_fixtures(self):
         patterns = pr_paths("android_ui")
+        self.assert_covered(patterns, ["scripts/ci/run_android_device_health.py"])
         paths = android_fixtures("androidContractFixtures")
         self.assert_covered(patterns, paths)
         unit_only = set(android_fixtures("unitContractFixtures")) - set(paths)
