@@ -272,6 +272,7 @@ class CameraViewModel(
     private val deliveredJpegStore: DeliveredJpegStore = DeliveredJpegStore(),
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(CameraUiState())
+    internal val photography = PhotographyWorkflow(viewModelScope)
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
     // Local display preferences survive camera-session reset and settings dismissal.
     private val cubeLutImporter = CubeLutImporter(viewModelScope) { imported ->
@@ -392,6 +393,14 @@ class CameraViewModel(
         val intent: MediaReviewIntent,
     )
     private var pendingCaptureReview: CaptureReviewAttempt? = null
+
+    // A listing proves which files appeared, not which one belongs to this press.
+    private fun CaptureReviewAttempt?.photoChoices(items: List<CameraMediaItem>): List<CameraMediaItem> {
+        if (this?.intent != MediaReviewIntent.PHOTO) return emptyList()
+        return items.asSequence().filter { it.isPhoto && it.id !in previousIds }.distinctBy { it.id }
+            .take(CAPTURE_REVIEW_REQUEST_ITEMS).toList().takeIf { it.size > 1 }.orEmpty()
+    }
+
     private class RecordingAttempt(
         val command: RecordingCommand, val generation: Long, val connection: CameraInfo?,
         val previousIds: Set<String>, val access: RecordingAccess?, val priorStopRequired: Boolean,
@@ -583,6 +592,7 @@ class CameraViewModel(
         preferencesLoaded = true
         val preferences = context.applicationContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
         foregroundImportPreferences = preferences
+        photography.load(preferences)
         preferences.registerOnSharedPreferenceChangeListener(foregroundImportWarningListener)
         _uiState.update {
             it.copy(
@@ -1886,7 +1896,7 @@ class CameraViewModel(
         }
         val previousReviewIds = visibleMediaIds()
         // A newer shutter attempt supersedes every older review, even before its ACK arrives.
-        cancelCaptureReview()
+        cancelCaptureReview(forPhoto = true)
         val generation = cameraSessionGeneration
         val connection = _uiState.value.info
         fun stillOwnsCapture() = generation == cameraSessionGeneration && _uiState.value.info === connection
@@ -2457,8 +2467,17 @@ class CameraViewModel(
 
     fun openCaptureReview() {
         val state = _uiState.value
-        if (!state.supports(CameraFeature.MEDIA_BROWSER)) return
-        val item = state.captureReviewItem ?: return
+        openKnownReview(state, state.captureReviewItem ?: return)
+    }
+
+    fun selectCaptureReview(token: Long, id: String) {
+        val state = _uiState.value
+        if (token != state.photoReviewToken) return
+        openKnownReview(state, state.photoReviewChoices.singleOrNull { it.id == id } ?: return)
+    }
+
+    private fun openKnownReview(state: CameraUiState, item: CameraMediaItem) {
+        if (!state.supports(CameraFeature.MEDIA_BROWSER) || state.awaitingPhotoReview) return
         val needsRefresh = state.mediaItems.none { it.id == item.id }
         // A read already in flight may have snapshotted the card before this known capture.
         if (needsRefresh && state.mediaLibraryLoading) cancelMediaLibraryLoad()
@@ -2870,32 +2889,26 @@ class CameraViewModel(
         }
     }
 
-    private fun trackMediaSaveJob(
+    private fun finishMediaSave(
         request: MediaSaveRequest,
-        job: Job?,
-        admittedDocumentOwner: CameraMediaItem? = null,
-        admittedDocumentOutput: MediaOutputFinalization? = null,
+        job: Job,
+        cause: Throwable?,
+        admittedOutput: MediaOutputFinalization?,
     ) {
-        mediaDownloadJob = job
-        job?.invokeOnCompletion { cause ->
-            // Includes cancellation while joining an earlier listing, before the transfer block runs.
-            if (cause is CancellationException) {
-                // Only the picker-created single output predates the transfer body. A batch
-                // marks its active output in that body; queued items never owned a document.
-                if (admittedDocumentOwner != null && admittedDocumentOutput?.cleanupUnconfirmed == true) {
-                    publishMediaSave(request, admittedDocumentOwner, MediaSaveFeedback.IncompleteFile(true))
-                }
-                finishPendingMediaSave(request, MediaSaveFeedback.Cancelled)
-            }
-            updateMediaSave(request, allowRetired = true) {
-                it.copy(mediaBatchProgress = null, activeMediaDownloadName = null, mediaDownloadProgress = null)
-            }
-            // Keep terminal feedback, but retire the writer before another workflow can start.
-            if (mediaSaveRequest === request) mediaSaveRequest = null
-            if (continuationSaveRequest === request) continuationSaveRequest = null
-            if (retiredContinuationRequest === request) retiredContinuationRequest = null
-            if (mediaDownloadJob === job) mediaDownloadJob = null
+        if (cause is CancellationException) {
+            // Only a single picker-created file predates the transfer. A batch reports any
+            // unconfirmed cleanup per item, so only its remaining pending rows are cancelled.
+            val feedback = if (admittedOutput?.cleanupUnconfirmed == true) MediaSaveFeedback.IncompleteFile(true)
+                else MediaSaveFeedback.Cancelled
+            finishPendingMediaSave(request, feedback)
         }
+        updateMediaSave(request, allowRetired = true) {
+            it.copy(mediaBatchProgress = null, activeMediaDownloadName = null, mediaDownloadProgress = null)
+        }
+        if (mediaSaveRequest === request) mediaSaveRequest = null
+        if (continuationSaveRequest === request) continuationSaveRequest = null
+        if (retiredContinuationRequest === request) retiredContinuationRequest = null
+        if (mediaDownloadJob === job) mediaDownloadJob = null
     }
 
     fun enableForegroundJpegImport(context: Context) {
@@ -3147,8 +3160,8 @@ class CameraViewModel(
                 finishPendingMediaSave(request, if (it.hasUnconfirmedMediaCleanup()) MediaSaveFeedback.IncompleteFile(false)
                     else MediaSaveFeedback.Failed(formatException(it)))
             },
+            mediaSave = request,
             admittedMediaDownload = download,
-            onRegistered = { trackMediaSaveJob(request, it, admittedDocumentOwner = item, admittedDocumentOutput = output) },
         ) {
             publishMediaSaveProgress(request, item, CameraMediaTransferProgress(0L, item.sizeBytes))
             withContext(Dispatchers.IO) {
@@ -3198,8 +3211,9 @@ class CameraViewModel(
         val location = if (destinationTree == null) cameraGalleryPath(state.info.model)
             else context.getString(R.string.media_save_selected_folder)
         val historyDestination = if (destinationTree == null) DownloadHistoryDestination.GALLERY else DownloadHistoryDestination.FOLDER
-        val job = launchCameraOperation(
+        launchCameraOperation(
             CameraOperation.MEDIA,
+            mediaSave = request,
             onError = { finishPendingMediaSave(request, if (it is MediaWorklistAdmissionException)
                 MediaSaveFeedback.NotStarted else MediaSaveFeedback.Failed(formatException(it))) },
         ) {
@@ -3283,7 +3297,6 @@ class CameraViewModel(
                 planned.release()
             }
         }
-        trackMediaSaveJob(request, job)
     }
 
     private fun recordPublishedPhoto(generation: Long, camera: CameraInfo, item: CameraMediaItem, evidence: PublishedGalleryOriginal) {
@@ -3302,6 +3315,7 @@ class CameraViewModel(
     internal fun retryCameraImportCleanup() { handoffOwner.retryCleanup() }
 
     internal fun sendSavedJpegs(context: Context, expectedSelection: Set<DeliveredJpegId>) {
+        if (!photography.serein) return
         val profile = SereinImportIntents.profile(context, cameraImportTargetPackage)
         val selected = try {
             deliveredJpegStore.snapshot(expectedSelection)
@@ -3330,7 +3344,7 @@ class CameraViewModel(
     }
 
     private fun submitImport(context: Context, plan: CameraImportPlan) {
-        if (handoffOwner.state.value.busy) return
+        if (!photography.serein || handoffOwner.state.value.busy) return
         val profile = SereinImportIntents.profile(context, cameraImportTargetPackage)
         if (plan.generation == null) {
             val ids = plan.current.mapTo(linkedSetOf()) { requireNotNull(it.savedId) }
@@ -3372,6 +3386,7 @@ class CameraViewModel(
     }
 
     fun openInSerein(context: Context, items: List<CameraMediaItem>) {
+        if (!photography.serein) return
         val generation = cameraSessionGeneration
         if (handoffOwner.state.value.busy || importReview.state.value != null) return
         _uiState.update { it.copy(cameraImportSourceId = items.singleOrNull()?.id, lastCameraImportReceiptSummary = null) }
@@ -3459,7 +3474,8 @@ class CameraViewModel(
         job?.invokeOnCompletion { if (mediaDownloadJob === job) mediaDownloadJob = null }
     }
 
-    internal fun claimSereinLaunch(token: Long): CameraImportHandoffSession? = handoffOwner.claimLaunch(token)?.session
+    internal fun claimSereinLaunch(token: Long): CameraImportHandoffSession? =
+        handoffOwner.claimLaunch(token)?.session?.also { photography.sending(token) }
 
     internal fun handleSereinResult(context: Context, token: Long, resultCode: Int, data: Intent?) {
         val lease = handoffOwner.claimResult(token) ?: return
@@ -3504,6 +3520,7 @@ class CameraViewModel(
     private fun publishCameraHandoffOutcome(context: Context, lease: CameraImportHandoffLease<CameraImportHandoffSession>,
         outcome: CameraImportHandoffOutcome,
     ) {
+        photography.result(lease.token, outcome.summary, lease.session?.singleFilename)
         if (lease.origin != CameraImportHandoffOrigin.CAMERA || lease.cameraGeneration != cameraSessionGeneration) return
         val error = when (outcome.issue) {
             CameraImportHandoffIssue.LAUNCH_FAILED -> context.getString(R.string.serein_launch_failed)
@@ -3972,6 +3989,7 @@ class CameraViewModel(
         afterFinally: () -> Unit = {},
         cancelMediaReads: Boolean = true,
         connectionAttempt: ConnectionAttemptTarget? = null,
+        mediaSave: MediaSaveRequest? = null,
         admittedMediaDownload: AdmittedMediaDownload? = null,
         onRegistered: (Job) -> Unit = {},
         block: suspend () -> Unit,
@@ -4016,6 +4034,19 @@ class CameraViewModel(
                 error = null,
                 errorOperation = null,
             )
+        }
+        fun releaseOperation() {
+            publishConnectionRetirementWarning()
+            if (generation == cameraSessionGeneration &&
+                (operation != CameraOperation.FOCUS || _uiState.value.info === connection)) {
+                cameraStateRevision += 1
+                _uiState.update {
+                    if (operation == CameraOperation.FOCUS && it.autofocusHoldState == AutofocusHoldState.RELEASE_FAILED) it
+                    else it.copy(pendingOperations = it.pendingOperations - operation)
+                }
+                afterFinally()
+                if (operation in LIVE_VIEW_INTERLOCK_OPERATIONS && operation != CameraOperation.MAINTENANCE) queueLiveViewReconciliation()
+            }
         }
         val execute: suspend () -> Unit = operation@{
             try {
@@ -4067,23 +4098,23 @@ class CameraViewModel(
                     )
                 }
             } finally {
-                publishConnectionRetirementWarning()
-                if (generation == cameraSessionGeneration &&
-                    (operation != CameraOperation.FOCUS || _uiState.value.info === connection)) {
-                    cameraStateRevision += 1
-                    _uiState.update {
-                        if (operation == CameraOperation.FOCUS && it.autofocusHoldState == AutofocusHoldState.RELEASE_FAILED) it
-                        else it.copy(pendingOperations = it.pendingOperations - operation)
-                    }
-                    afterFinally()
-                    if (operation in LIVE_VIEW_INTERLOCK_OPERATIONS && operation != CameraOperation.MAINTENANCE) queueLiveViewReconciliation()
-                }
+                if (mediaSave == null) releaseOperation()
             }
         }
         val register: (Job) -> Unit = { job ->
             cameraOperationJobs[operation] = job
-            job.invokeOnCompletion {
+            if (mediaSave != null) mediaDownloadJob = job
+            job.invokeOnCompletion { cause ->
                 if (cameraOperationJobs[operation] === job) cameraOperationJobs.remove(operation)
+                if (mediaSave != null) {
+                    // Idle must follow file cleanup and terminal feedback, even when cancelled
+                    // before the first transfer or while joining an earlier listing.
+                    try {
+                        finishMediaSave(mediaSave, job, cause, admittedMediaDownload?.output)
+                    } finally {
+                        releaseOperation()
+                    }
+                }
             }
             onRegistered(job)
         }
@@ -4637,6 +4668,8 @@ class CameraViewModel(
         captureReviewItem = null,
         captureReviewThumbnail = null,
         captureReviewLoading = false,
+        photoReviewToken = null,
+        photoReviewChoices = emptyList(),
         mediaSaveFeedback = emptyMap(),
         mediaWorklistUnavailable = false,
         foregroundJpegImport = ForegroundJpegImportStatus(),
@@ -4704,6 +4737,7 @@ class CameraViewModel(
             mediaPreviewLoading = mediaPreviewLoading && !deletesOpenPreview,
             mediaStreamSource = mediaStreamSource.takeUnless { deletesOpenPreview },
             captureReviewItem = captureReviewItem.takeUnless { deletesCaptureReview },
+            photoReviewChoices = if (deletesCaptureReview) emptyList() else photoReviewChoices.filterNot { it.id == item.id },
             captureReviewThumbnail = captureReviewThumbnail.takeUnless { deletesCaptureReview },
             captureReviewLoading = captureReviewLoading && !deletesCaptureReview,
             lastDownloadedMediaName = lastDownloadedMediaName.takeUnless { it == item.name },
@@ -4807,6 +4841,7 @@ class CameraViewModel(
         val state = _uiState.value
         if (!state.connected || state.previewMode || !state.supports(CameraFeature.MEDIA_BROWSER)) return
         val attempt = pendingCaptureReview
+        if (state.awaitingPhotoReview && attempt == null) return
         val sessionGeneration = cameraSessionGeneration
         val connection = state.info
         val generation = beginCaptureReviewLoad()
@@ -4814,6 +4849,7 @@ class CameraViewModel(
             sessionGeneration == cameraSessionGeneration && _uiState.value.info === connection
         var terminalResultAccepted = false
         captureReviewJob = viewModelScope.launch {
+            var choices = emptyList<CameraMediaItem>()
             val result = awaitCaptureReviewItem(
                 previousIds = attempt?.previousIds.orEmpty(),
                 retryDelaysMillis = CAPTURE_REVIEW_RETRY_DELAYS_MILLIS,
@@ -4826,6 +4862,7 @@ class CameraViewModel(
                     coroutineContext.ensureActive()
                     if (stillOwnsReview()) {
                         // Remember only the existing bounded listing; never issue a baseline scan.
+                        choices = attempt.photoChoices(items)
                         captureReviewCandidates = CaptureReviewCandidates(
                             items.take(CAPTURE_REVIEW_REQUEST_ITEMS).mapTo(mutableSetOf()) { it.id },
                             sessionGeneration,
@@ -4838,7 +4875,7 @@ class CameraViewModel(
             if (!stillOwnsReview()) return@launch
             terminalResultAccepted = true
             when (result) {
-                is CaptureReviewResult.Found -> publishCaptureReview(result.item, generation, result.evidence)
+                is CaptureReviewResult.Found -> publishCaptureReview(result.item, generation, result.evidence, choices)
                 is CaptureReviewResult.NotReady, is CaptureReviewResult.ReadFailed -> _uiState.update { it.copy(
                     captureReviewLoading = false,
                     captureReviewStatus = when {
@@ -4869,6 +4906,8 @@ class CameraViewModel(
 
     private fun refreshCaptureReview(items: List<CameraMediaItem>) {
         if (captureReviewJob?.isActive == true) return
+        // An event can arrive during readback, before the shutter's own bounded review starts.
+        if (_uiState.value.awaitingPhotoReview && pendingCaptureReview == null) return
         val attempt = pendingCaptureReview
         val selected = selectCaptureReviewItem(items, attempt?.intent ?: MediaReviewIntent.RECENT, attempt?.previousIds.orEmpty())
         // Event/gallery refreshes must not turn the old image into this attempt's result.
@@ -4888,8 +4927,10 @@ class CameraViewModel(
             }
             return
         }
+        val existing = _uiState.value.photoReviewChoices
+        val choices = if (attempt == null && existing.any { it.id == selected.id }) existing else attempt.photoChoices(items)
         val generation = beginCaptureReviewLoad()
-        captureReviewJob = viewModelScope.launch { publishCaptureReview(selected, generation) }.also { job ->
+        captureReviewJob = viewModelScope.launch { publishCaptureReview(selected, generation, choices = choices) }.also { job ->
             job.invokeOnCompletion {
                 if (captureReviewJob === job) captureReviewJob = null
             }
@@ -4911,6 +4952,7 @@ class CameraViewModel(
         item: CameraMediaItem,
         generation: Long,
         evidence: CaptureReviewEvidence = CaptureReviewEvidence(1, 0, CaptureReviewRead.SUCCESS),
+        choices: List<CameraMediaItem> = emptyList(),
     ) {
         if (generation != captureReviewGeneration) return
         pendingCaptureReview = null
@@ -4919,6 +4961,7 @@ class CameraViewModel(
         _uiState.update {
             it.copy(
                 captureReviewItem = item,
+                photoReviewChoices = choices,
                 captureReviewStatus = CaptureReviewStatus.IDLE,
                 captureReviewObservation = CaptureReviewObservation.FOUND,
                 captureReviewEvidence = evidence,
@@ -4946,7 +4989,7 @@ class CameraViewModel(
         }
     }
 
-    private fun cancelCaptureReview() {
+    private fun cancelCaptureReview(forPhoto: Boolean = false) {
         captureReviewGeneration += 1
         captureReviewJob?.cancel()
         captureReviewJob = null
@@ -4957,6 +5000,8 @@ class CameraViewModel(
         }
         _uiState.update { it.copy(
             captureReviewLoading = false,
+            photoReviewToken = if (forPhoto && it.supports(CameraFeature.MEDIA_BROWSER)) captureReviewGeneration else null,
+            photoReviewChoices = emptyList(),
             captureReviewStatus = CaptureReviewStatus.IDLE,
             captureReviewObservation = CaptureReviewObservation.UNREAD,
             captureReviewEvidence = CaptureReviewEvidence(),

@@ -3,4 +3,7 @@
     <cache-path
         name="camera_import_sessions"
         path="camera-import/" />
+    <cache-path
+        name="workshop_recipe"
+        path="workshop-recipe/" />
 </paths>

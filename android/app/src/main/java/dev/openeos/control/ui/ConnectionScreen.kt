@@ -93,6 +93,13 @@ fun ConnectionScreen(state: CameraUiState, actions: CameraActions) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Icon(painterResource(LucideR.drawable.lucide_ic_camera), null, tint = AppAccent, modifier = Modifier.size(44.dp))
+                    Spacer(Modifier.weight(1f))
+                    ToolIconButton(
+                        LucideR.drawable.lucide_ic_layers,
+                        stringResource(R.string.photography_tools),
+                        actions.openPhotography,
+                        testTag = "photography-open",
+                    )
                     ToolIconButton(
                         LucideR.drawable.lucide_ic_languages,
                         stringResource(R.string.language),

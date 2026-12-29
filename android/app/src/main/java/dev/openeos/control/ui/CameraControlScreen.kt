@@ -1393,6 +1393,10 @@ private fun MoreSettingsSheet(state: CameraUiState, actions: CameraActions) {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 SettingsSheetTitle(stringResource(R.string.more_settings), actions.closePicker)
+                PhotographyAction(stringResource(R.string.photography_tools), LucideR.drawable.lucide_ic_layers) {
+                    actions.closePicker()
+                    actions.openPhotography()
+                }
                 if (state.showShutterAutofocus()) {
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 56.dp)

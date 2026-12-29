@@ -56,12 +56,15 @@ fun OpenEosControlApp(
     controlRotationDegrees: Float = 0f,
     animateControlRotation: Boolean = true,
     systemAutoRotationEnabled: Boolean = false,
+    incomingWorkshop: String? = null,
+    onWorkshopHandled: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val downloadHistory by viewModel.downloadHistoryState.collectAsStateWithLifecycle()
     val downloadContinuation by viewModel.downloadContinuation.collectAsStateWithLifecycle()
     var showDownloadHistory by rememberSaveable { mutableStateOf(false) }
     var showSavedJpegs by rememberSaveable { mutableStateOf(false) }
+    var showPhotographyTools by rememberSaveable { mutableStateOf(false) }
     val savedJpegs by viewModel.savedJpegState.collectAsStateWithLifecycle()
     val handoff by viewModel.cameraImportHandoffState.collectAsStateWithLifecycle()
     val review by viewModel.importReview.state.collectAsStateWithLifecycle()
@@ -118,6 +121,24 @@ fun OpenEosControlApp(
         label = "camera-control-rotation",
     )
     LaunchedEffect(viewModel) { viewModel.initialize(context) }
+    LaunchedEffect(viewModel, lifecycleState, viewModel.photography.serein) {
+        if (lifecycleState == Lifecycle.State.RESUMED) {
+            viewModel.photography.refreshReceivers(context.applicationContext, viewModel.cameraImportTargetPackage)
+        }
+    }
+    LaunchedEffect(incomingWorkshop) {
+        if (incomingWorkshop == null) return@LaunchedEffect
+        val flow = viewModel.photography
+        if (flow.guzzzi) {
+            flow.forgetPost()
+            flow.linkDraft = incomingWorkshop
+            if (!state.busy && !state.recordingStopAvailable && !handoff.busy && review == null &&
+                state.mediaPreviewItem == null && state.activeSettingPicker == null && !showSavedJpegs && !showDownloadHistory
+            ) showPhotographyTools = true
+            else android.widget.Toast.makeText(context, R.string.workshop_in_tools, android.widget.Toast.LENGTH_LONG).show()
+        }
+        onWorkshopHandled()
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.setAppForeground(true) }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.setAppForeground(false) }
 
@@ -136,6 +157,7 @@ fun OpenEosControlApp(
         enterOfflinePreview = viewModel::enterOfflinePreview,
         openDownloadHistory = { showDownloadHistory = true },
         openSavedJpegs = { showSavedJpegs = true },
+        openPhotography = { showPhotographyTools = true },
         connect = {
             viewModel.rememberConnection(context)
             viewModel.connect()
@@ -204,6 +226,7 @@ fun OpenEosControlApp(
         tapFocus = viewModel::tapFocus,
         clickWhiteBalance = viewModel::clickWhiteBalance,
         openCaptureReview = viewModel::openCaptureReview,
+        selectCaptureReview = viewModel::selectCaptureReview,
         retryCaptureReview = viewModel::retryCaptureReview,
         refreshMedia = viewModel::refreshMedia,
         setMediaLibraryScope = viewModel::setMediaLibraryScope,
@@ -264,6 +287,7 @@ fun OpenEosControlApp(
     CompositionLocalProvider(
         LocalCameraControlRotation provides animatedControlRotation,
         LocalCameraControlTargetRotation provides controlRotationDegrees,
+        LocalPhotography provides viewModel.photography,
     ) {
         MaterialTheme(colorScheme = OpenEosColorScheme) {
             SystemBarsEffect(immersive = state.connected && state.uiMode == UiMode.CONTROL)
@@ -306,6 +330,10 @@ fun OpenEosControlApp(
                 }
             }
             LanguageSettingsSheet(state, actions)
+            if (showPhotographyTools) {
+                PhotographyTools(viewModel.photography, state, actions, transferring = handoff.busy || review != null,
+                    onDismiss = { showPhotographyTools = false })
+            }
             if (showSavedJpegs) {
                 SavedJpegDialog(
                     state = savedJpegs, handoff = handoff,
@@ -481,6 +509,7 @@ data class CameraActions(
     val enterOfflinePreview: () -> Unit,
     val openDownloadHistory: () -> Unit = {},
     val openSavedJpegs: () -> Unit = {},
+    val openPhotography: () -> Unit = {},
     val connect: () -> Unit,
     val connectBridge: () -> Unit,
     val cancelConnectionAttempt: () -> Unit = {},
@@ -543,6 +572,7 @@ data class CameraActions(
     val tapFocus: (Double, Double) -> Unit,
     val clickWhiteBalance: (Double, Double) -> Unit,
     val openCaptureReview: () -> Unit = {},
+    val selectCaptureReview: (Long, String) -> Unit = { _, _ -> },
     val retryCaptureReview: () -> Unit = {},
     val refreshMedia: () -> Unit,
     val setMediaLibraryScope: (MediaLibraryScope) -> Unit = {},

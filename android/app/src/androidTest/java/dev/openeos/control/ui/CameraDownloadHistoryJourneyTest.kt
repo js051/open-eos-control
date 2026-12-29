@@ -35,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -549,14 +550,21 @@ class CameraDownloadHistoryJourneyTest {
         }
         startMappedContinuation(original, original.rows[6].rowId)
         assertTrue(gate.entered.await(SESSION_TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        // Observe the first idle emission, not a later snapshot after the completion handler ran.
+        assertTrue(model.uiState.value.busy)
+        val firstIdle = model.viewModelScope.async(Dispatchers.Unconfined) {
+            model.uiState.first { !it.busy }
+        }
         compose.runOnIdle { model.clearDownloadHistory() }
         compose.waitUntil(SESSION_TEST_TIMEOUT_MILLIS) {
             history.state.value.worklists.isEmpty() && !model.uiState.value.busy
         }
-        assertTrue(model.uiState.value.mediaSaveFeedback.values.none { it.isPending })
-        assertNull(model.uiState.value.mediaBatchProgress)
-        assertNull(model.uiState.value.mediaDownloadProgress)
-        assertNull(model.uiState.value.activeMediaDownloadName)
+        val settled = runBlocking { withTimeout(SESSION_TEST_TIMEOUT_MILLIS) { firstIdle.await() } }
+        assertEquals(MediaSaveFeedback.Cancelled, settled.mediaSaveFeedback["one"])
+        assertTrue(settled.mediaSaveFeedback.values.none { it.isPending })
+        assertNull(settled.mediaBatchProgress)
+        assertNull(settled.mediaDownloadProgress)
+        assertNull(settled.activeMediaDownloadName)
         gate.release()
         runBlocking { history.awaitIdle() }
         assertTrue(history.state.value.worklists.isEmpty())

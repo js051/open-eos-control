@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,7 +40,25 @@ internal fun CaptureReviewStatusDialog(state: CameraUiState, actions: CameraActi
                         if (state.captureStatusReadbackFailed) {
                             Text(stringResource(R.string.capture_status_readback_failed), color = AppWarning)
                         }
-                        Text(stringResource(when (state.captureReviewStatus) {
+                        val token = state.photoReviewToken
+                        val choices = state.photoReviewChoices
+                        val choosePhoto = token != null && choices.size > 1
+                        if (choosePhoto) {
+                            Text(stringResource(R.string.capture_review_choose_photo), color = AppText)
+                            choices.forEachIndexed { index, photo ->
+                                TextButton(
+                                    onClick = { onDismiss(); actions.selectCaptureReview(token, photo.id) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("capture-review-choice-$index"),
+                                ) {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        Text(photo.name, color = AppAccent, fontWeight = FontWeight.Bold)
+                                        val source = listOfNotNull(photo.storageScope, photo.folder?.label, photo.captureTime)
+                                            .distinct().joinToString(" · ")
+                                        if (source.isNotBlank()) Text(source, color = AppSubtleText)
+                                    }
+                                }
+                            }
+                        } else Text(stringResource(when (state.captureReviewStatus) {
                             CaptureReviewStatus.SEARCHING -> R.string.capture_review_searching
                             CaptureReviewStatus.NOT_READY -> if (state.captureReviewEvidence.noCandidateWithFinalReadFailure)
                                 R.string.capture_review_no_candidate_read_failed else R.string.capture_review_not_ready
@@ -47,7 +66,7 @@ internal fun CaptureReviewStatusDialog(state: CameraUiState, actions: CameraActi
                             CaptureReviewStatus.IDLE -> if (state.captureReviewItem != null)
                                 R.string.capture_review_latest_visible else R.string.capture_review_not_ready
                         }), color = AppText)
-                        Text(stringResource(R.string.capture_review_explanation), color = AppSubtleText)
+                        if (!choosePhoto) Text(stringResource(R.string.capture_review_explanation), color = AppSubtleText)
                         if (state.captureReviewStatus != CaptureReviewStatus.IDLE) {
                             TextButton(
                                 onClick = actions.retryCaptureReview,
@@ -57,7 +76,7 @@ internal fun CaptureReviewStatusDialog(state: CameraUiState, actions: CameraActi
                                 modifier = Modifier.fillMaxWidth().testTag("capture-review-retry"),
                             ) { Text(stringResource(R.string.capture_review_retry)) }
                         }
-                        if (state.captureReviewItem != null) {
+                        if (state.captureReviewItem != null && !choosePhoto) {
                             TextButton(onClick = { onDismiss(); actions.openCaptureReview() },
                                 modifier = Modifier.fillMaxWidth().testTag("capture-review-open-existing")) {
                                 Text(stringResource(if (state.captureReviewStatus == CaptureReviewStatus.IDLE)

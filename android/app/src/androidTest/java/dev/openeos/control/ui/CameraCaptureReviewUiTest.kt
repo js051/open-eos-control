@@ -165,6 +165,71 @@ class CameraCaptureReviewUiTest {
         }
     }
 
+    @Test fun earlyTapOpensOnlyThatShuttersNewPhotoUnlessDismissedOrSuperseded() {
+        val pending = CameraUiState().withOfflinePreview().copy(
+            previewMode = false, pendingOperations = setOf(CameraOperation.CAPTURE),
+            captureReviewObservation = CaptureReviewObservation.UNREAD, photoReviewToken = 1L,
+        )
+        val previous = requireNotNull(pending.captureReviewItem)
+        val state = mutableStateOf(pending)
+        val opened = mutableListOf<String>()
+        val actions = noOpActions().copy(
+            openCaptureReview = { opened += requireNotNull(state.value.captureReviewItem).id },
+            captureStill = { error("A review tap cannot fire the shutter") },
+        )
+        compose.setContent {
+            MaterialTheme(colorScheme = OpenEosColorScheme) { CaptureReviewButton(state.value, actions) }
+        }
+        fun finishReview() {
+            compose.runOnIdle {
+                state.value = state.value.copy(
+                    pendingOperations = emptySet(), captureReviewStatus = CaptureReviewStatus.IDLE,
+                    captureReviewObservation = CaptureReviewObservation.FOUND, captureReviewItem = previous.copy(id = "new"),
+                )
+            }
+        }
+        val button = compose.onNodeWithTag("capture-review-button")
+        button.performClick()
+        compose.onNodeWithTag("capture-review-stop-waiting").assertIsDisplayed().performClick()
+        finishReview()
+        compose.runOnIdle { assertEquals(emptyList<String>(), opened); state.value = pending.copy(photoReviewToken = 2L) }
+        button.performClick()
+        compose.runOnIdle { state.value = pending.copy(photoReviewToken = 3L) }
+        compose.onNodeWithTag("capture-review-stop-waiting").assertDoesNotExist()
+        finishReview()
+        compose.runOnIdle { assertEquals(emptyList<String>(), opened); state.value = pending.copy(photoReviewToken = 4L) }
+        button.performClick()
+        compose.runOnIdle {
+            state.value = state.value.copy(captureReviewStatus = CaptureReviewStatus.SEARCHING, pendingOperations = emptySet())
+        }
+        compose.onNodeWithTag("capture-review-stop-waiting").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(emptyList<String>(), opened) }
+        finishReview()
+        compose.runOnIdle { assertEquals(listOf("new"), opened) }
+    }
+
+    @Test fun multipleNewPhotosRequireAnExplicitChoiceEvenWithTheSameFilename() {
+        val preview = CameraUiState().withOfflinePreview()
+        val first = requireNotNull(preview.captureReviewItem).copy(id = "one", name = "A.JPG", storageScope = "card1")
+        val second = first.copy(id = "two", storageScope = "card2")
+        val state = preview.copy(
+            previewMode = false, photoReviewToken = 7L, captureReviewItem = first,
+            captureReviewObservation = CaptureReviewObservation.FOUND, photoReviewChoices = listOf(first, second),
+        )
+        val selections = mutableListOf<Pair<Long, String>>()
+        val actions = noOpActions().copy(
+            openCaptureReview = { error("An ambiguous listing must not auto-select the first photo") },
+            selectCaptureReview = { token, id -> selections += token to id },
+        )
+        compose.setContent {
+            MaterialTheme(colorScheme = OpenEosColorScheme) { CaptureReviewButton(state, actions) }
+        }
+        compose.onNodeWithTag("capture-review-button").performClick()
+        compose.onNodeWithText("card1", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("card2", substring = true).performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(listOf(7L to "two"), selections) }
+    }
+
     @Test fun noPreviousItemStillExposesNotReadyRetryAndOfflinePreviewRemainsDirect() {
         val state = mutableStateOf(CameraUiState().withOfflinePreview().copy(
             previewMode = false, captureReviewItem = null, captureReviewStatus = CaptureReviewStatus.NOT_READY,
