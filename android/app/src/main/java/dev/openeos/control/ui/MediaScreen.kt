@@ -119,7 +119,10 @@ private fun MediaScreenContent(
 ) {
     val photography = LocalPhotography.current
     val sereinEnabled = photography?.canImport != false
-    val currentOwner = { currentState().let { MediaMetadataOwner(it.info, it.mediaSessionGeneration) } }
+    val currentOwner = {
+        val latestState = currentState()
+        MediaMetadataOwner(latestState.info, latestState.mediaSessionGeneration)
+    }
     val actionGate = MediaScreenActionGate(MediaMetadataOwner(state.info, state.mediaSessionGeneration), currentOwner)
     // Check the originating screen before the ViewModel/picker can capture the current camera.
     // This also prevents old viewer dismissals and thumbnail disposal from cancelling new work.
@@ -149,11 +152,11 @@ private fun MediaScreenContent(
     var selectedIds by browse.selectedIds
     var selectedSnapshots by browse.selectedSnapshots
     var selectionTokens by browse.selectionTokens
+    val currentItems = remember(state.mediaItems) { state.mediaItems.associateBy(CameraMediaItem::id) }
     fun updateSelection(ids: Set<String>) {
         selectionTokens = ids.associateWith { selectionTokens[it] ?: newMediaDeleteSelectionToken() }
-        val currentItems = state.mediaItems.associateBy(CameraMediaItem::id)
         selectedSnapshots = ids.mapNotNull { id ->
-            (selectedSnapshots[id] ?: currentItems[id])?.let { id to it }
+            (currentItems[id] ?: selectedSnapshots[id])?.let { id to it.selectionSnapshot(selectedSnapshots[id]) }
         }.toMap()
         selectedIds = ids.filterTo(linkedSetOf()) { it in selectedSnapshots }
     }
@@ -187,7 +190,7 @@ private fun MediaScreenContent(
         state.mediaItems.count { it.captureTime.toMediaDisplayDate(displayZone) == null }
     }
     val displayedIds = remember(displayedItems) { displayedItems.mapTo(hashSetOf(), CameraMediaItem::id) }
-    val loadedIds = state.mediaItems.mapTo(hashSetOf(), CameraMediaItem::id)
+    val loadedIds = currentItems.keys
     val hiddenSelectedCount = selectedIds.count { it in loadedIds && it !in displayedIds }
     val unloadedSelectedCount = selectedIds.count { it !in loadedIds }
     LaunchedEffect(displayedItems) { selectionDrag = null }

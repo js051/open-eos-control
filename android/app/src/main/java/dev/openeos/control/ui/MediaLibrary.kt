@@ -183,6 +183,19 @@ internal fun CameraMediaItem.conflictsWithSource(other: CameraMediaItem): Boolea
     return previous::class == current::class && previous != current
 }
 
+// Let rating/protection refresh, but don't let another selection or a sparse page
+// replace the original's source evidence while the user is still choosing photos.
+internal fun CameraMediaItem.selectionSnapshot(previous: CameraMediaItem?): CameraMediaItem {
+    if (previous == null || this === previous) return this
+    if (conflictsWithSource(previous)) return previous
+    return copy(
+        sizeBytes = sizeBytes ?: previous.sizeBytes,
+        storageScope = storageScope ?: previous.storageScope,
+        folder = folder ?: previous.folder,
+        captureTime = captureTime ?: previous.captureTime,
+    )
+}
+
 internal fun mediaGroupsForDisplay(
     items: List<CameraMediaItem>,
     sort: MediaSort,

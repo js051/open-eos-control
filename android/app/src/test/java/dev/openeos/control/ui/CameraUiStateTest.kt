@@ -227,6 +227,16 @@ class CameraUiStateTest {
         assertEquals(settings, settingsForMode(settings, CaptureMode.VIDEO))
     }
 
+    @Test fun selectionRefreshesRatingsButKeepsItsSourceAcrossPartialAndReplacedListings() {
+        val selected = CameraMediaItem("same", "A.JPG", "image", sizeBytes = 4L, storageScope = "ccapi:card1")
+        val enriched = selected.copy(rating = 4, protected = true, sizeBytes = null, captureTime = "2026-01-01T00:00:00Z")
+        val snapshot = enriched.selectionSnapshot(selected)
+        assertEquals(enriched.copy(sizeBytes = 4L), snapshot)
+        assertEquals(snapshot, enriched.copy(sizeBytes = 5L, rating = 1).selectionSnapshot(snapshot))
+        assertEquals(snapshot, enriched.copy(storageScope = "ccapi:card2").selectionSnapshot(snapshot))
+        assertEquals(enriched, enriched.selectionSnapshot(null))
+    }
+
     @Test fun aReusedCameraPathMustNotCarryAnOldPreviewOrThumbnailIntoTheNewPhoto() {
         val original = CameraMediaItem("path", "A.JPG", "image", sizeBytes = 4L,
             captureTime = "2026-01-01T00:00:00Z", storageScope = "ccapi:card1")
