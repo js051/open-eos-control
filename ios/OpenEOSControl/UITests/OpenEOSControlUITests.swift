@@ -1301,22 +1301,34 @@ final class OpenEOSControlUITests: XCTestCase {
                 // show Documents first; navigate its existing synthetic folder. No delegate injection.
                 let folders = app.cells.containing(.staticText, identifier: "Synthetic Upload Journey")
                 let folder = folders.element
-                let source = app.cells.containing(NSPredicate(format: "label CONTAINS %@", "SYNTHETIC-UPLOAD")).firstMatch
+                // Files can present the seeded document as a list cell or as a grid label.
+                // Require a unique, tappable target; the gallery behind the picker also has a namesake.
+                let filename = NSPredicate(format: "label CONTAINS %@", "SYNTHETIC-UPLOAD")
+                let cells = app.cells.containing(filename)
+                let labels = app.staticTexts.matching(filename)
+                func source() -> XCUIElement? {
+                    if cells.count == 1 && cells.element.isHittable { return cells.element }
+                    if labels.count == 1 && labels.element.isHittable { return labels.element }
+                    return nil
+                }
                 let locationReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                    source.exists || folder.exists
+                    source() != nil || folder.exists
                 }, object: nil)
                 let locationVisible = XCTWaiter.wait(for: [locationReady], timeout: 8) == .completed
                 if !locationVisible { recordPickerUIEvidence(in: app, phase: "picker-selection", language: language) }
                 XCTAssertTrue(locationVisible, "The real provider must expose the synthetic file or its app-owned folder")
-                if !source.exists {
+                if source() == nil {
                     XCTAssertTrue(waitForInteraction(folder, timeout: 8))
                     XCTAssertEqual(folders.count, 1)
                     folder.tap()
                 }
-                let sourceReady = source.waitForExistence(timeout: 8)
-                if !sourceReady { recordPickerUIEvidence(in: app, phase: "picker-selection", language: language) }
-                XCTAssertTrue(sourceReady, "The OS provider must expose the seeded directory; missing provider access is a failed native gate")
-                source.tap()
+                let sourceReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in source() != nil }, object: nil)
+                guard XCTWaiter.wait(for: [sourceReady], timeout: 8) == .completed, let document = source() else {
+                    recordPickerUIEvidence(in: app, phase: "picker-selection", language: language)
+                    XCTFail("The OS provider must expose the seeded document; missing provider access is a failed native gate")
+                    return
+                }
+                document.tap()
                 if scenario == "cancel" {
                     let cancel = app.buttons["cancel-media-upload-status"]
                     XCTAssertTrue(waitForInteraction(cancel, timeout: 8)); cancel.tap()
@@ -3349,7 +3361,8 @@ final class OpenEOSControlUITests: XCTestCase {
         let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "取消"]))
         let browse = app.buttons.matching(NSPredicate(format: "label IN %@", ["Browse", "瀏覽"]))
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            cancel.count == 1 && browse.count == 1
+            // The navigation bar and the tab bar may both advertise Browse. We never tap it.
+            cancel.count == 1 && browse.firstMatch.exists
         }, object: nil)
         let ready = XCTWaiter.wait(for: [expectation], timeout: 30) == .completed
         if !ready { recordPickerUIEvidence(in: app, phase: phase, language: language) }
