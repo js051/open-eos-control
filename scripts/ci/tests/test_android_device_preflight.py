@@ -47,9 +47,23 @@ class AndroidDevicePreflightTests(unittest.TestCase):
         self.assertNotRegex(preflight, re.compile(r"^\s+ref:", re.MULTILINE), "Checkout must use the event SHA")
 
     def test_original_two_device_jobs_and_full_suite_are_retained(self):
-        self.assertEqual(2, self.source.count("- name: Enable KVM access"))
+        self.assert_device_jobs(self.source)
+
+    def test_pr_compiles_before_kvm_and_runs_the_same_guarded_suite(self):
+        source = (ROOT / ".github/workflows/android.yml").read_text()
+        self.assert_device_jobs(source)
+        pr_jobs = jobs(source)
+        for name in ("android-ui", "android-ui-api36"):
+            job = pr_jobs[name]
+            self.assertLess(job.index(":app:assembleDebug :app:assembleDebugAndroidTest"),
+                            job.index("Enable KVM access"))
+            self.assertLess(job.index("if: always()"), job.index("${{ runner.temp }}/android-device-health"))
+
+    def assert_device_jobs(self, source):
+        device_jobs = jobs(source)
+        self.assertEqual(2, source.count("- name: Enable KVM access"))
         for name, api in (("android-ui", 34), ("android-ui-api36", 36)):
-            job = self.jobs[name]
+            job = device_jobs[name]
             self.assertIn(f"api-level: {api}", job)
             self.assertIn('script: python ../scripts/ci/run_android_device_health.py --evidence-dir "$RUNNER_TEMP/android-device-health" -- ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.requireSimulator=true', job)
             self.assertIn("${{ runner.temp }}/android-device-health", job)
@@ -96,7 +110,7 @@ class AndroidDeviceHealthTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name)
         self.normal = health.Observation("2026-10-20T11:00:00Z", NORMAL)
-        self.anr = health.Observation("2026-10-20T11:00:05Z", FOCUS, FOCUS)
+        self.anr = health.Observation("2026-10-20T11:00:05Z", FOCUS, health.focused_system_anr(FOCUS))
 
     def invoke(self, observations, child=None, **overrides):
         self.child = child or FakeChild((0,))
@@ -113,16 +127,29 @@ class AndroidDeviceHealthTests(unittest.TestCase):
         return json.loads((self.path / "device-health.json").read_text())
 
     def test_exact_focus_matches_and_preserves_original_line(self):
-        self.assertEqual(FOCUS, health.focused_systemui_anr("other\n" + FOCUS + "\n"))
+        self.assertEqual(FOCUS, health.focused_system_anr("other\n" + FOCUS + "\n").string)
+        self.assertEqual("systemui", health.focused_system_anr(FOCUS[:-1] + " EXITING}")["component"])
+
+    def test_focused_launcher_anr_preserves_evidence_and_stops_only_the_owned_child(self):
+        focus = FOCUS.replace("systemui", "launcher3")
+        observation = health.observe_device(lambda *_: health.CommandCapture(0, focus.encode()))
+        self.assertEqual(86, self.invoke([self.normal, observation], FakeChild((None,)), poll_seconds=1))
+        self.stop.assert_called_once_with(self.child)
+        self.collect.assert_called_once_with(self.path, "launcher3")
+        self.assertEqual("focused_launcher3_anr", self.report()["reason"])
+        self.assertEqual(focus, self.report()["focused_window"])
 
     def test_historical_other_package_and_nonfocus_text_do_not_match(self):
         for line in (FOCUS.replace("mCurrentFocus", "mLastFocus"),
                      FOCUS.replace("com.android.systemui}", "com.android.systemui.fake}"),
                      FOCUS.replace("com.android.systemui", "dev.openeos.control"),
                      "logcat: Application Not Responding: com.android.systemui",
+                     FOCUS.replace("systemui", "launcher3.debug"),
+                     FOCUS.replace("systemui", "launcher3").replace("mCurrentFocus", "mFocusedApp"),
+                     NORMAL.replace("dev.openeos.control", "com.android.launcher3"),
                      "mCurrentFocus=null", NORMAL):
             with self.subTest(line=line):
-                self.assertIsNone(health.focused_systemui_anr(line))
+                self.assertIsNone(health.focused_system_anr(line))
 
     def test_preflight_anr_does_not_launch_command(self):
         self.assertEqual(86, self.invoke([self.anr]))
@@ -200,7 +227,7 @@ class AndroidDeviceHealthTests(unittest.TestCase):
     def test_adb_observation_is_bounded_and_read_only(self):
         runner = mock.Mock(return_value=health.CommandCapture(0, ("unrelated synthetic window details\n" + FOCUS).encode()))
         result = health.observe_device(runner)
-        self.assertEqual(FOCUS, result.focused_anr)
+        self.assertEqual(FOCUS, result.focused_anr.string)
         self.assertNotIn("unrelated synthetic window details", result.window_text)
         runner.assert_called_once_with(["adb", "shell", "dumpsys", "-t", "1", "window", "displays"], 5.0)
 
@@ -214,14 +241,15 @@ class AndroidDeviceHealthTests(unittest.TestCase):
     def test_diagnostics_preserve_binary_screenshot_and_narrow_commands(self):
         png = b"\x89PNG\r\n\x1a\nsynthetic"
         runner = mock.Mock(side_effect=[health.CommandCapture(0, png), health.CommandCapture(0, b"synthetic ANR")])
-        result = health.collect_diagnostics(self.path, runner)
+        result = health.collect_diagnostics(self.path, "systemui", runner)
         self.assertEqual(png, (self.path / "systemui-anr.png").read_bytes())
         self.assertEqual("systemui-anr.png", result["systemui-anr.png"]["artifact"])
         self.assertEqual([mock.call(["adb", "exec-out", "screencap", "-p"], 5.0),
                           mock.call(["adb", "shell", "dumpsys", "activity", "lastanr"], 5.0)], runner.call_args_list)
 
     def test_diagnostic_errors_continue_to_next_capture(self):
-        result = health.collect_diagnostics(self.path, mock.Mock(side_effect=[OSError("bad png"), health.CommandCapture(1, stderr=b"unavailable")]))
+        runner = mock.Mock(side_effect=[OSError("bad png"), health.CommandCapture(1, stderr=b"unavailable")])
+        result = health.collect_diagnostics(self.path, "systemui", runner)
         self.assertIn("bad png", result["systemui-anr.png"]["error"])
         self.assertEqual(1, result["lastanr.txt"]["returncode"])
 

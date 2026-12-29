@@ -60,6 +60,7 @@ jobs:
               - 'scripts/release/verify-android-apk-signing.sh'
               - '.github/workflows/**'
             android_ui:
+              - 'scripts/ci/run_android_device_health.py'
               - 'contracts/live-view-lut/v1/numeric-vectors.json'
               - 'contracts/lut-import/v1/utf8-vectors.json'
               - 'contracts/jpeg-original/v1/jpeg-original-vectors.json'
@@ -335,6 +336,9 @@ jobs:
       - name: Prepare Gradle wrapper
         run: chmod +x gradlew
 
+      - name: Build app and test APKs before emulator startup
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.requireSimulator=true
+
       - name: Enable KVM access
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
@@ -368,7 +372,7 @@ jobs:
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           working-directory: android
           disable-animations: true
-          script: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.requireSimulator=true
+          script: python ../scripts/ci/run_android_device_health.py --evidence-dir "$RUNNER_TEMP/android-device-health" -- ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.requireSimulator=true
 
       - name: Upload Android UI test results
         if: always()
@@ -379,6 +383,7 @@ jobs:
             android/app/build/reports/androidTests/connected/debug
             android/app/build/outputs/androidTest-results/connected/debug
             android/app/build/outputs/connected_android_test_additional_output
+            ${{ runner.temp }}/android-device-health
             ${{ runner.temp }}/android-camera-simulator.log
           if-no-files-found: ignore
           retention-days: 7
@@ -413,6 +418,9 @@ jobs:
       - name: Prepare Gradle wrapper
         run: chmod +x gradlew
 
+      - name: Build app and test APKs before emulator startup
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.requireSimulator=true
+
       - name: Enable KVM access
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
@@ -446,7 +454,7 @@ jobs:
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           working-directory: android
           disable-animations: true
-          script: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.requireSimulator=true
+          script: python ../scripts/ci/run_android_device_health.py --evidence-dir "$RUNNER_TEMP/android-device-health" -- ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.requireSimulator=true
 
       - name: Upload Android 16 UI test results
         if: always()
@@ -457,6 +465,7 @@ jobs:
             android/app/build/reports/androidTests/connected/debug
             android/app/build/outputs/androidTest-results/connected/debug
             android/app/build/outputs/connected_android_test_additional_output
+            ${{ runner.temp }}/android-device-health
             ${{ runner.temp }}/android-camera-simulator-api36.log
           if-no-files-found: ignore
           retention-days: 7
