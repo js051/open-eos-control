@@ -168,6 +168,8 @@ GitHub Actions 會建置未簽章的 Simulator App bundle、確認 ICON／語系
 
 ## Camera Import 契約
 
+開發中的 [Android 原檔交接與可選接收端宣告](docs/validation/android-camera-import-review.zh-TW.md)涵蓋已存副本核對、RAW＋JPEG 分批及只重試失敗項目。接收端宣告獨立於傳輸契約。
+
 `contracts/camera-import/v1` 定義把相機媒體交給相簿或編修 App 的版本化邊界。Open EOS Control 保有 CCAPI／PTP／Bridge session、能力偵測、相機媒體 representations、可恢復傳輸與 transport 完整性證據；Serein 等消費端則負責 staging、完整內容雜湊、Catalog 原子提交、RAW／JPG 顯影、sidecar、匯出與長期相簿管理。Android 可用暫時唯讀授權把單一素材或多選結果交給已安裝的相容接收端，且必須驗證回傳的整批回執後才會顯示成功。
 
 從 v0.6.0 Development Preview 起，Release 會附帶 JSON Schema／fixtures ZIP 與純 Kotlin contract JAR，使用獨立的契約 artifact 版號，並納入 Release provenance 與 checksum。契約會拒絕 transport locator 與私人識別資料；群組資訊只能當提示；精確重複只接受可信的完整強雜湊，或消費端完整收完後計算的 SHA-256；匯入 receipt 永遠不授權刪除相機媒體。詳見 [繁中契約說明](contracts/camera-import/v1/README.zh-TW.md)。
