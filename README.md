@@ -260,6 +260,8 @@ The required Android device workflows use the test-only reset/state/mode endpoin
 
 ## Roadmap
 
+First, verify the [Android photography workflow](docs/photography-workflow.md): review and save a shot without an account or companion app, then optionally edit that same photo in Serein, open the original work on Guzzzi and use an authorized reference for the next shot. This plan is separate from [implemented feature status](docs/feature-status.md).
+
 - Revalidate the R6 Mark III's now-advertised RTP H.264 path with Android's bounded first-video check and packet/access-unit/keyframe diagnostics; retain another fully advertised Live View source when RTP does not become ready.
 - Validate the implemented Android USB/PTP standard and Canon EOS clock synchronization, host-RAM JPEG/RAW transfer, card capture, remote-release/exposure/color/bracketing/movie/advanced-settings/focus/Live View paths on R6 Mark III, then add only further vendor settings or Touch AF commands backed by reliable evidence.
 - Validate the implemented PC CCAPI, Android-to-Desktop-Bridge, persistent gphoto2 USB preview, and USB PC control paths on R6 Mark III, then retain Canon EDSDK as an optional user-installed adapter.
