@@ -23,8 +23,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -50,6 +52,13 @@ import dev.openeos.control.data.CameraFileNamingField
 import dev.openeos.control.data.FocusDriveDirection
 import dev.openeos.control.data.FocusDriveStep
 
+private val handoffReturnSaver = listSaver<CameraImportReturnKey?, String>(
+    save = { key -> if (key == null) emptyList() else listOf(key.sessionId, key.manifestSha256) },
+    restore = { values ->
+        if (values.size == 2) runCatching { CameraImportReturnKey(values[0], values[1]) }.getOrNull() else null
+    },
+)
+
 @Composable
 fun OpenEosControlApp(
     viewModel: CameraViewModel = viewModel(),
@@ -69,46 +78,51 @@ fun OpenEosControlApp(
     val handoff by viewModel.cameraImportHandoffState.collectAsStateWithLifecycle()
     val review by viewModel.importReview.state.collectAsStateWithLifecycle()
     var handoffWasActive by rememberSaveable { mutableStateOf(false) }
-    var handoffInterrupted by rememberSaveable { mutableStateOf(false) }
+    var showHandoffNotice by rememberSaveable { mutableStateOf(false) }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    var launchedHandoffToken by rememberSaveable { mutableStateOf<Long?>(null) }
-    LaunchedEffect(handoff.busy, handoff.lastResult) {
-        if (!handoff.busy) {
-            handoff.lastResult?.let(viewModel.importReview::finished)
-            // Only the marker survives process death. Never reissue a grant or replay a transfer.
-            if (handoffWasActive && handoff.lastResult == null) {
-                launchedHandoffToken = null
-                handoffInterrupted = true
+    var pendingReturn by rememberSaveable(stateSaver = handoffReturnSaver) { mutableStateOf<CameraImportReturnKey?>(null) }
+    LaunchedEffect(handoff.busy, handoff.lastResult, lifecycleState) {
+        // Registration can synchronously deliver a restored Activity result before collection starts.
+        val latest = viewModel.cameraImportHandoffState.value
+        if (!latest.busy) {
+            latest.lastResult?.let(viewModel.importReview::finished)
+            if (handoffWasActive && (latest.lastResult == null ||
+                    latest.lastResult.origin == CameraImportHandoffOrigin.RESTORED_RECEIPT)) {
+                if (lifecycleState != Lifecycle.State.RESUMED) return@LaunchedEffect
+                pendingReturn = null
+                showSavedJpegs = false
+                showHandoffNotice = true
             }
         }
-        handoffWasActive = handoff.busy
+        handoffWasActive = latest.busy
     }
     val context = LocalContext.current
     val mediaPickers = rememberCameraMediaPickerLaunchers(viewModel)
     val loadCubeLut = rememberCubeLutPickerLauncher(viewModel)
-    val sereinLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        val token = launchedHandoffToken
-        launchedHandoffToken = null
-        if (token != null) viewModel.handleSereinResult(context, token, result.resultCode, result.data)
+    val returnSession = handoff.active?.reservation?.sessionId ?: pendingReturn?.sessionId
+    val sereinLauncher = key(returnSession) {
+        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val key = pendingReturn?.takeIf { it.sessionId == returnSession } ?: return@rememberLauncherForActivityResult
+            pendingReturn = null
+            viewModel.handleSereinResult(context, key, result.resultCode, result.data)
+        }
     }
     LaunchedEffect(handoff.active?.token, handoff.active?.phase, lifecycleState) {
         if (!lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
         val token = handoff.active?.takeIf { it.phase == CameraImportHandoffPhase.READY }?.token ?: return@LaunchedEffect
         val session = viewModel.claimSereinLaunch(token) ?: return@LaunchedEffect
-        launchedHandoffToken = token
+        pendingReturn = session.returnKey
         handoffWasActive = true
         try {
             sereinLauncher.launch(SereinImportIntents.create(session, viewModel.cameraImportTargetPackage))
         } catch (_: ActivityNotFoundException) {
-            launchedHandoffToken = null
+            pendingReturn = null
             viewModel.handleSereinLaunchFailure(context, token)
         } catch (_: SecurityException) {
-            launchedHandoffToken = null
+            pendingReturn = null
             viewModel.handleSereinLaunchFailure(context, token)
         } catch (_: IllegalStateException) {
-            launchedHandoffToken = null
+            pendingReturn = null
             viewModel.handleSereinLaunchFailure(context, token)
         }
     }
@@ -353,12 +367,21 @@ fun OpenEosControlApp(
                     onConfirm = { viewModel.confirmCameraImport(context, plan, it) },
                     onDismiss = viewModel.importReview::dismiss)
             }
-            if (handoffInterrupted) {
+            if (showHandoffNotice && !handoff.busy) {
+                val outcome = handoff.lastResult?.takeIf { it.origin == CameraImportHandoffOrigin.RESTORED_RECEIPT }?.outcome
                 AlertDialog(
-                    onDismissRequest = { handoffInterrupted = false },
-                    text = { Text(stringResource(R.string.serein_review_interrupted)) },
+                    onDismissRequest = { showHandoffNotice = false },
+                    text = {
+                        val summary = outcome?.summary
+                        Text(when {
+                            summary != null -> stringResource(R.string.saved_jpegs_result,
+                                summary.imported, summary.duplicates, summary.failed, summary.cancelled)
+                            outcome?.issue != null -> stringResource(savedJpegIssueText(outcome.issue))
+                            else -> stringResource(R.string.serein_review_interrupted)
+                        })
+                    },
                     confirmButton = {
-                        TextButton(onClick = { handoffInterrupted = false }) { Text(stringResource(R.string.done)) }
+                        TextButton(onClick = { showHandoffNotice = false }) { Text(stringResource(R.string.done)) }
                     },
                 )
             }

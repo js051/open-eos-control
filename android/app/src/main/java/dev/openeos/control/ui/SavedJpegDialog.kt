@@ -74,8 +74,8 @@ internal fun SavedJpegDialog(
     val active = handoff.active
     val localPhase = active?.takeIf { it.origin == CameraImportHandoffOrigin.SAVED_JPEG }?.phase
     val cleanupUnconfirmed = state.cleanupUnconfirmed || active?.cleanupUnconfirmed == true
-    val cameraOutcome = active?.takeIf { it.origin == CameraImportHandoffOrigin.CAMERA }?.outcome
-        ?: handoff.lastResult?.takeIf { active == null && it.origin == CameraImportHandoffOrigin.CAMERA }?.outcome
+    val cameraOutcome = active?.takeIf { it.origin != CameraImportHandoffOrigin.SAVED_JPEG }?.outcome
+        ?: handoff.lastResult?.takeIf { active == null && it.origin != CameraImportHandoffOrigin.SAVED_JPEG }?.outcome
     val selectedCount = state.rows.count { it.id in state.selectedIds && it.id !in state.unavailableIds }
     val scope = rememberCoroutineScope()
 
@@ -418,7 +418,7 @@ private fun SavedJpegRow(
 }
 
 @StringRes
-private fun savedJpegIssueText(issue: CameraImportHandoffIssue): Int = when (issue) {
+internal fun savedJpegIssueText(issue: CameraImportHandoffIssue): Int = when (issue) {
     CameraImportHandoffIssue.EMPTY_SELECTION -> R.string.saved_jpegs_issue_empty
     CameraImportHandoffIssue.STALE_SELECTION -> R.string.saved_jpegs_issue_stale
     CameraImportHandoffIssue.AUTOMATIC_IMPORT_ACTIVE -> R.string.saved_jpegs_stop_required

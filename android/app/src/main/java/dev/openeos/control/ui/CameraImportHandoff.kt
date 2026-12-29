@@ -48,13 +48,24 @@ import java.util.UUID
 
 data class CameraImportHandoffSession(
     val sessionId: String,
+    val manifestSha256: String,
     val manifestUri: Uri,
     val representationUris: List<Uri>,
     val mediaIds: Set<String>,
     val expectedOriginals: Map<String, CameraImportOriginalEvidence>,
     val itemCount: Int,
     val singleFilename: String? = null,
-)
+) {
+    internal val returnKey get() = CameraImportReturnKey(sessionId, manifestSha256)
+}
+
+/** Only this opaque pair goes into Activity saved state. It grants no access to originals. */
+internal data class CameraImportReturnKey(val sessionId: String, val manifestSha256: String) {
+    init {
+        val uuid = UUID.fromString(sessionId.removePrefix("session-"))
+        require(sessionId == "session-$uuid" && manifestSha256.matches(Regex("[0-9a-f]{64}")))
+    }
+}
 
 data class CameraImportOriginalEvidence(
     val byteLength: Long,
@@ -435,14 +446,10 @@ internal class CameraImportHandoffStorage(
         currentCoroutineContext().ensureActive()
         val manifestFile = File(directory, MANIFEST_FILENAME)
         writeAtomically(manifestFile, encoded)
-        val originals = items.associate { item ->
-            val descriptor = item.descriptor
-            descriptor.mediaId to CameraImportOriginalEvidence(
-                requireNotNull(descriptor.byteLength), requireNotNull(descriptor.sourceChecksum).value,
-            )
-        }
+        val originals = manifest.originalEvidence()
         return CameraImportHandoffSession(
             sessionId = sessionId,
+            manifestSha256 = MessageDigest.getInstance("SHA-256").digest(encoded).toHex(),
             manifestUri = contentUri(manifestFile),
             representationUris = staged.map(StagedItem::contentUri),
             mediaIds = originals.keys,
@@ -454,9 +461,38 @@ internal class CameraImportHandoffStorage(
 
     private fun contentUri(file: File): Uri = FileProvider.getUriForFile(context, authority, file)
 
+    /** Rebuild only the receipt checks, never an Intent, URI grant or download request. */
+    fun restoreEvidence(key: CameraImportReturnKey): Map<String, CameraImportOriginalEvidence> {
+        val directory = stagingDirectory(key.sessionId)
+        val file = File(directory, MANIFEST_FILENAME)
+        require(file.canonicalFile == file && file.isFile)
+        require(System.currentTimeMillis() - file.lastModified() in 0 until SESSION_MAX_AGE_MILLIS)
+        val size = file.length()
+        require(size in 1..CAMERA_IMPORT_MAX_MANIFEST_BYTES.toLong())
+        val bytes = ByteArray(size.toInt())
+        file.inputStream().buffered().use { input ->
+            java.io.DataInputStream(input).readFully(bytes)
+            require(input.read() == -1)
+        }
+        require(MessageDigest.getInstance("SHA-256").digest(bytes).toHex() == key.manifestSha256)
+        val manifest = CameraImportJsonCodecV1.decodeAndroidHandoffManifest(bytes.decodeToString(throwOnInvalidSequence = true))
+        require(manifest.providerId == OPEN_EOS_CAMERA_IMPORT_PROVIDER_ID && manifest.sessionId == key.sessionId)
+        return manifest.originalEvidence()
+    }
+
+    private fun CameraImportAndroidHandoffManifestV1.originalEvidence() = items.associate { item ->
+        val descriptor = item.descriptor
+        val checksum = requireNotNull(descriptor.sourceChecksum)
+        require(checksum.algorithm == CameraImportChecksumAlgorithm.SHA_256 &&
+            checksum.scope == CameraImportChecksumScope.FULL_ORIGINAL)
+        descriptor.mediaId to CameraImportOriginalEvidence(requireNotNull(descriptor.byteLength), checksum.value)
+    }
+
     private fun stagingDirectory(sessionId: String): File {
         val directory = File(root, sessionId).canonicalFile
-        check(directory.parentFile == root.canonicalFile) { "Camera Import session escaped its staging root." }
+        check(directory.name == sessionId && directory.parentFile == root.canonicalFile) {
+            "Camera Import session escaped its staging root."
+        }
         return directory
     }
 
@@ -499,7 +535,8 @@ internal class CameraImportHandoffStorage(
 internal fun readCameraImportReceiptBatch(
     context: Context,
     receiptUri: Uri,
-    expectedSession: CameraImportHandoffSession,
+    sessionId: String,
+    expectedOriginals: Map<String, CameraImportOriginalEvidence>,
 ): CameraImportReceiptSummary {
     require(receiptUri.scheme == "content") { "Serein returned a non-content receipt URI." }
     val bytes = context.contentResolver.openInputStream(receiptUri)?.use { input ->
@@ -513,15 +550,15 @@ internal fun readCameraImportReceiptBatch(
         }
         output.toByteArray()
     } ?: error("Android could not open the Serein receipt.")
-    val batch: CameraImportReceiptBatchV1 = CameraImportJsonCodecV1.decodeReceiptBatch(bytes.toString(Charsets.UTF_8))
+    val batch: CameraImportReceiptBatchV1 = CameraImportJsonCodecV1.decodeReceiptBatch(bytes.decodeToString(throwOnInvalidSequence = true))
     require(batch.providerId == OPEN_EOS_CAMERA_IMPORT_PROVIDER_ID) { "Serein returned an unexpected provider." }
-    require(batch.sessionId == expectedSession.sessionId) { "Serein returned a receipt for another session." }
-    require(batch.receipts.mapTo(hashSetOf()) { it.mediaId } == expectedSession.mediaIds) {
+    require(batch.sessionId == sessionId) { "Serein returned a receipt for another session." }
+    require(batch.receipts.mapTo(hashSetOf()) { it.mediaId } == expectedOriginals.keys) {
         "Serein receipt does not cover every selected item."
     }
     batch.receipts.forEach { receipt ->
         if (receipt.outcome in setOf(CameraImportOutcome.IMPORTED, CameraImportOutcome.DUPLICATE)) {
-            val expected = requireNotNull(expectedSession.expectedOriginals[receipt.mediaId]) {
+            val expected = requireNotNull(expectedOriginals[receipt.mediaId]) {
                 "Serein returned evidence for an unknown original."
             }
             require(receipt.byteLength == expected.byteLength) {
@@ -538,7 +575,7 @@ internal fun readCameraImportReceiptBatch(
         duplicates = batch.receipts.count { it.outcome == CameraImportOutcome.DUPLICATE },
         failed = failedIds.size,
         cancelled = batch.receipts.count { it.outcome == CameraImportOutcome.CANCELLED },
-        failedPositions = expectedSession.mediaIds.withIndex().filter { it.value in failedIds }.mapTo(linkedSetOf()) { it.index },
+        failedPositions = expectedOriginals.keys.withIndex().filter { it.value in failedIds }.mapTo(linkedSetOf()) { it.index },
     )
 }
 

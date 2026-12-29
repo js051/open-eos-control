@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal enum class CameraImportHandoffOrigin { CAMERA, SAVED_JPEG }
+internal enum class CameraImportHandoffOrigin { CAMERA, SAVED_JPEG, RESTORED_RECEIPT }
 internal enum class CameraImportHandoffPhase { PREPARING, READY, AWAITING_RESULT, READING_RECEIPT, CLEANING }
 internal enum class CameraImportHandoffIssue {
     EMPTY_SELECTION, STALE_SELECTION, AUTOMATIC_IMPORT_ACTIVE, HANDOFF_BUSY, SEREIN_UNAVAILABLE,
@@ -124,6 +124,22 @@ internal class CameraImportHandoffOwner<S>(private val scope: CoroutineScope) {
         current.lease = current.lease.copy(phase = CameraImportHandoffPhase.READING_RECEIPT)
         publish(current.lease)
         return current.lease
+    }
+
+    /** A replacement process can consume a saved result once, but never relaunch the sender. */
+    @Synchronized
+    fun claimRestoredReceipt(
+        reservation: CameraImportStagingReservation,
+        cleanup: suspend (CameraImportStagingReservation) -> Boolean,
+    ): CameraImportHandoffLease<S>? {
+        if (work != null || nextToken != 0L) return null
+        val lease = CameraImportHandoffLease<S>(
+            ++nextToken, CameraImportHandoffOrigin.RESTORED_RECEIPT, reservation,
+            cameraGeneration = null, phase = CameraImportHandoffPhase.READING_RECEIPT,
+        )
+        work = Work(lease, cleanup)
+        publish(lease)
+        return lease
     }
 
     /** Preparation calls this before returning; cleanup always joins that writer first. */
