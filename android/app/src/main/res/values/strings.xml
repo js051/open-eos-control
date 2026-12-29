@@ -913,6 +913,16 @@
     <string name="saved_jpegs_empty">No saved JPEGs in this run yet. Save a JPEG original to Gallery manually or with JPEG auto-save to add it here.</string>
     <string name="saved_jpegs_selected_count">%1$d selected · %2$d listed</string>
     <string name="saved_jpegs_send">Send to Serein (%1$d)</string>
+    <string name="saved_jpegs_destination">Serein</string>
+    <string name="saved_jpegs_status_details">Show handoff details</string>
+    <string name="saved_jpegs_status_cleanup">Check cleanup</string>
+    <string name="saved_jpegs_status_preparing">Preparing…</string>
+    <string name="saved_jpegs_status_waiting">In progress…</string>
+    <string name="saved_jpegs_status_failed">Import errors</string>
+    <string name="saved_jpegs_status_unconfirmed">Not confirmed</string>
+    <string name="saved_jpegs_status_duplicate">Already saved</string>
+    <string name="saved_jpegs_status_partial">Partial result</string>
+    <string name="saved_jpegs_status_imported">Imported %1$d</string>
     <string name="saved_jpegs_stop_required">Stop JPEG auto-save and wait for its current save and cleanup to finish before sending.</string>
     <string name="saved_jpegs_stop_import">Stop automatic import first</string>
     <string name="saved_jpegs_other_handoff">Another Serein handoff is still active. Wait for its result and cleanup before sending.</string>

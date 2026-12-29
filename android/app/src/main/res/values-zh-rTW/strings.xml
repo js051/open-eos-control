@@ -663,6 +663,16 @@
     <string name="saved_jpegs_empty">本次尚未儲存 JPEG。手動或透過 JPEG 自動儲存將原始 JPEG 存入相簿後，就會出現在這裡。</string>
     <string name="saved_jpegs_selected_count">已選 %1$d 個 · 清單共 %2$d 個</string>
     <string name="saved_jpegs_send">傳送至 Serein（%1$d 個）</string>
+    <string name="saved_jpegs_destination">Serein</string>
+    <string name="saved_jpegs_status_details">顯示交接詳情</string>
+    <string name="saved_jpegs_status_cleanup">檢查清理結果</string>
+    <string name="saved_jpegs_status_preparing">準備中…</string>
+    <string name="saved_jpegs_status_waiting">處理中…</string>
+    <string name="saved_jpegs_status_failed">有匯入失敗</string>
+    <string name="saved_jpegs_status_unconfirmed">結果未確認</string>
+    <string name="saved_jpegs_status_duplicate">已存在</string>
+    <string name="saved_jpegs_status_partial">部分完成</string>
+    <string name="saved_jpegs_status_imported">已匯入 %1$d 張</string>
     <string name="saved_jpegs_stop_required">請先停止 JPEG 自動儲存，並等待目前的儲存與清理完成後再傳送。</string>
     <string name="saved_jpegs_stop_import">先停止自動匯入</string>
     <string name="saved_jpegs_other_handoff">另一個 Serein 傳送作業尚未結束。請等待結果與清理完成後再傳送。</string>

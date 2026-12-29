@@ -13,6 +13,7 @@ import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.Locales
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -22,6 +23,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -52,6 +54,46 @@ class SavedJpegDialogInstrumentedTest {
     @Test fun englishSavedRowsPreserveDatePrecision() = verifySavedDatePrecision("en")
 
     @Test fun traditionalChineseSavedRowsPreserveDatePrecision() = verifySavedDatePrecision("zh-TW")
+
+    @Test fun sendAndCancelKeepTheSelectedPublicationInView() {
+        val target = row(50)
+        val fixture = Fixture().apply {
+            state.value = state.value.copy(
+                rows = List(100) { row(it).copy(filename = target.filename) },
+                selectedIds = setOf(target.id),
+            )
+        }
+        showDialog(fixture)
+        val tag = "saved-jpegs-entry-${target.id.value}"
+        scrollToTag(tag).assertIsOn()
+        val position = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+        tapAction("saved-jpegs-send", scroll = false)
+        compose.runOnIdle {
+            assertEquals(listOf("send"), fixture.calls)
+            fixture.handoff.value = activeHandoff(CameraImportHandoffPhase.AWAITING_RESULT)
+        }
+        compose.onNodeWithTag(tag).assertIsDisplayed().assertIsOn()
+        compose.runOnIdle {
+            fixture.handoff.value = CameraImportHandoffState()
+            fixture.state.value = fixture.state.value.copy(
+                outcome = CameraImportHandoffOutcome(issue = CameraImportHandoffIssue.CANCELLED),
+            )
+        }
+        compose.onNodeWithTag(tag).assertIsDisplayed().assertIsOn()
+        assertSameBounds(position, compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot)
+        compose.onNodeWithTag("saved-jpegs-status").assertIsDisplayed()
+            .assertTextEquals(text("en", R.string.download_history_outcome_cancelled))
+        compose.runOnIdle {
+            fixture.state.value = fixture.state.value.copy(
+                outcome = CameraImportHandoffOutcome(summary = CameraImportReceiptSummary(1, 0, 0, 0)),
+            )
+        }
+        compose.onNodeWithTag("saved-jpegs-status").assertIsDisplayed()
+            .assertTextEquals(text("en", R.string.saved_jpegs_status_imported, 1))
+        assertSameBounds(position, compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot)
+        tapAction("saved-jpegs-status", scroll = false)
+        compose.onNodeWithTag("saved-jpegs-result").assertIsDisplayed()
+    }
 
     private fun verifySavedDatePrecision(locale: String) {
         val floating = row(0).copy(captureTime = "2026-03-08T02:30:00")
@@ -336,6 +378,7 @@ class SavedJpegDialogInstrumentedTest {
     }
 
     private fun scrollToTag(tag: String): SemanticsNodeInteraction {
+        if (tag == "saved-jpegs-send") return compose.onNodeWithTag(tag).assertIsDisplayed()
         compose.onNodeWithTag(LIST).performScrollToNode(hasTestTag(tag))
         // Status and unavailable rows contain multiple controls. Their item can be taller than
         // the viewport, so reach the actual descendant before asserting its full touch bounds.
@@ -350,7 +393,12 @@ class SavedJpegDialogInstrumentedTest {
     private fun actionBounds(tag: String, scroll: Boolean = true): Rect {
         val action = if (scroll) scrollToTag(tag) else compose.onNodeWithTag(tag)
         val bounds = assertVisibleAction(action)
-        assertCompleteText(tag)
+        if (tag == "saved-jpegs-close") {
+            action.assert(hasContentDescription(text("en", R.string.download_history_close)) or
+                hasContentDescription(text("zh-TW", R.string.download_history_close)))
+        } else {
+            assertCompleteText(tag)
+        }
         if (scroll) {
             val close = assertVisibleAction(compose.onNodeWithTag("saved-jpegs-close"))
             assertFalse("Scrollable action $tag must not overlap fixed Close", bounds.overlaps(close))

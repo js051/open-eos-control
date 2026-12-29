@@ -759,8 +759,7 @@ class SavedJpegReceiverInstrumentedTest {
             compose.onNodeWithTag(tag).performClick()
         }
         assertEquals(originals.mapTo(linkedSetOf()) { it.id }, model.savedJpegState.value.selectedIds)
-        compose.onNodeWithTag("saved-jpegs-list").performScrollToNode(hasTestTag("saved-jpegs-send"))
-        compose.onNodeWithTag("saved-jpegs-send").assertIsEnabled().performClick()
+        compose.onNodeWithTag("saved-jpegs-send").assertIsDisplayed().assertIsEnabled().performClick()
     }
 
     private fun awaitHandoffResult(): JSONObject {
