@@ -178,7 +178,8 @@ def _stage_media(
                 destination.write(chunk)
                 if digest is not None:
                     digest.update(chunk)
-            if actual == 0 or (expected > 0 and actual != expected):
+            # Empty JPEGs without a positive declared length retain the decoder's error contract.
+            if (actual == 0 and not jpeg_validation) or (expected > 0 and actual != expected):
                 raise BridgeError(
                     "MEDIA_LENGTH_MISMATCH",
                     f"Camera media '{item.name}' was truncated ({actual} of {expected} bytes).",

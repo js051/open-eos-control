@@ -4188,6 +4188,13 @@ class CcapiSession:
                                     yield chunk
                                 if cancellation is not None:
                                     cancellation.check()
+                                # Empty is an invalid JPEG; a positive advertised length instead
+                                # proves truncation. Neither case is a successful download.
+                                if jpeg_validation and received == 0 and not expected:
+                                    raise BridgeError(
+                                        "MEDIA_ORIGINAL_JPEG_INVALID", "Original JPEG is empty.",
+                                        status_code=502, feature=CameraFeature.MEDIA_DOWNLOAD.value,
+                                    )
                                 if received == 0 or (expected is not None and received != expected):
                                     raise BridgeError(
                                         "MEDIA_LENGTH_MISMATCH", "Camera did not return a complete original.",

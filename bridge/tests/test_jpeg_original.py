@@ -249,6 +249,28 @@ def test_encoded_transfer_limit_stops_one_get_closes_response_cleans_spool(route
     assert list(tmp.iterdir()) == []
 
 
+@pytest.mark.parametrize(("query", "declared", "expected_code"), [
+    ("", None, "MEDIA_LENGTH_MISMATCH"),
+    ("?attempt=single", "0", "MEDIA_LENGTH_MISMATCH"),
+    ("?attempt=single&validation=jpeg-v1", None, "MEDIA_ORIGINAL_JPEG_INVALID"),
+    ("?attempt=single&validation=jpeg-v1", "8", "MEDIA_LENGTH_MISMATCH"),
+])
+def test_empty_original_preserves_validation_and_framing_errors(route, query, declared, expected_code):
+    client, _, transport, path, tmp = route
+    headers = {"content-type": "image/jpeg"}
+    if declared is not None:
+        headers["content-length"] = declared
+    transport.routes[PHOTO] = CcapiResponse(200, headers, b"")
+    response = client.get(path + query)
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == expected_code
+    assert "x-open-eos-original-validation" not in response.headers
+    assert "x-open-eos-original-attempt" not in response.headers
+    assert transport.requests == [PHOTO]
+    assert all(stream.closed for stream in transport.streams)
+    assert list(tmp.iterdir()) == []
+
+
 def test_truncated_transfer_fails_before_decode_with_owned_cleanup(route):
     client, _, transport, path, tmp = route
     headers = {"content-type": "image/jpeg", "content-length": str(len(BODY) + 1)}
