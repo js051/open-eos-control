@@ -178,7 +178,7 @@ def _stage_media(
                 destination.write(chunk)
                 if digest is not None:
                     digest.update(chunk)
-            if expected > 0 and actual != expected:
+            if actual == 0 or (expected > 0 and actual != expected):
                 raise BridgeError(
                     "MEDIA_LENGTH_MISMATCH",
                     f"Camera media '{item.name}' was truncated ({actual} of {expected} bytes).",

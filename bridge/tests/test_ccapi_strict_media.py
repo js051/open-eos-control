@@ -430,6 +430,21 @@ class FreshMetadataAndOriginalTests(unittest.TestCase):
 
 
 class StrictMediaRouteTests(unittest.TestCase):
+    def test_ordinary_download_never_relabels_an_incomplete_camera_original_as_complete(self) -> None:
+        for response in (
+            CcapiResponse(206, {"content-type": "image/jpeg"}, JPEG[:5]),
+            CcapiResponse(200, {"Content-Range": "bytes 0-4/19"}, JPEG[:5]),
+            CcapiResponse(200, {"content-length": "5, 19"}, JPEG[:5]),
+            CcapiResponse(200, {"content-length": str(len(JPEG))}, JPEG[:5]),
+            CcapiResponse(200, {"content-type": "image/jpeg"}, b""),
+        ):
+            with self.subTest(response=response):
+                self.transport.routes[PHOTO] = response
+                result = self.client.get(self.item_path)
+                self.assertEqual(result.status_code, 502, result.text)
+                self.assertNotIn("content-range", result.headers)
+                self.assertTrue(all(stream.closed for stream in self.transport.streams))
+
     def test_fresh_absence_api_serialization_and_normal_original_header(self) -> None:
         response = self.client.get(f"{self.item_path}/info?fresh=true")
         self.assertEqual(response.status_code, 200)
