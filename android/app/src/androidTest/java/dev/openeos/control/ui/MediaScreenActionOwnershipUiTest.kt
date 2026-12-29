@@ -68,7 +68,7 @@ class MediaScreenActionOwnershipUiTest {
 
     @Test fun returningToTheSameCameraKeepsTheSortedGridAndSelection() {
         val fixtures = (60 downTo 1).map { index ->
-            item.copy(id = "item-$index", name = "TEST_${index.toString().padStart(3, '0')}.JPG")
+            item.copy(id = "item-$index", name = "TEST_${index.toString().padStart(3, '0')}.JPG", sizeBytes = 4L)
         }
         val item = fixtures[35]
         val initial = CameraUiState().withOfflinePreview().copy(
@@ -103,6 +103,11 @@ class MediaScreenActionOwnershipUiTest {
             val browse = viewModel.mediaBrowseFor(initial)
             assertEquals(MediaSort.NAME, browse.sort.value)
             assertEquals(setOf(item.id), browse.selectedIds.value)
+            current.value = initial.copy(mediaItems = fixtures.map { if (it.id == item.id) it.copy(sizeBytes = 5L) else it })
+        }
+        compose.onNodeWithTag("remove-replaced-selection").assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals(emptySet<String>(), viewModel.mediaBrowseFor(initial).selectedIds.value)
             current.value = initial.copy(info = requireNotNull(initial.info).copy(),
                 mediaSessionGeneration = initial.mediaSessionGeneration + 1)
         }

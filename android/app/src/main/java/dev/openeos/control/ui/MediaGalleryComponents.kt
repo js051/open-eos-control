@@ -339,7 +339,8 @@ internal fun MediaGalleryGrid(
             items(group.items, key = CameraMediaItem::id) { item ->
                 val thumbnailSupported = item.isVisualMedia && state.supports(CameraFeature.MEDIA_THUMBNAIL) &&
                     !state.mediaListingDefersThumbnails && !state.isBusy(CameraOperation.MEDIA) && state.mediaPreviewItem == null
-                DisposableEffect(item.id, thumbnailSupported, state.mediaLibraryLoading) {
+                DisposableEffect(item.id, item.name, item.kind, item.storageScope, item.folder?.id,
+                    item.sizeBytes, item.captureTime, thumbnailSupported, state.mediaLibraryLoading) {
                     if (thumbnailSupported) actions.loadMediaThumbnail(item)
                     onDispose { actions.cancelMediaThumbnail(item) }
                 }

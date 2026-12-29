@@ -169,6 +169,20 @@ internal val CameraMediaItem.isPhoto: Boolean
 internal val CameraMediaItem.isVideo: Boolean
     get() = isVideoMedia
 
+// Negative evidence only: listings can gain metadata without changing the original.
+// A lack of conflict is not proof of matching bytes. Hash checks still apply.
+internal fun CameraMediaItem.conflictsWithSource(other: CameraMediaItem): Boolean {
+    if (this === other) return false
+    if (id != other.id || name != other.name || isPhoto != other.isPhoto || isVideo != other.isVideo) return true
+    if (sizeBytes != null && other.sizeBytes != null && sizeBytes != other.sizeBytes) return true
+    if (storageScope != null && other.storageScope != null && storageScope != other.storageScope) return true
+    if (folder != null && other.folder != null && folder.id != other.folder.id) return true
+    if (captureTime == other.captureTime || captureTime == null || other.captureTime == null) return false
+    val previous = parseMediaCaptureDate(captureTime)
+    val current = parseMediaCaptureDate(other.captureTime)
+    return previous::class == current::class && previous != current
+}
+
 internal fun mediaGroupsForDisplay(
     items: List<CameraMediaItem>,
     sort: MediaSort,

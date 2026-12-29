@@ -380,7 +380,7 @@ internal class CameraImportHandoffStorage(
                 completed
             }
         }
-        check(result.item.id == item.id && result.item.name == item.name &&
+        check(!result.item.conflictsWithSource(item) &&
             result.bytesTransferred > 0 && result.bytesTransferred == temporary.length()) {
             "Camera transfer length did not match the staged file for ${item.name}."
         }

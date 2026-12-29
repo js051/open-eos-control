@@ -798,6 +798,7 @@
     <string name="media_date_partial">Recent or partial library only; other card items have not been searched.</string>
     <string name="media_hidden_selected">%1$d selected items are hidden by filters. Batch actions still include them.</string>
     <string name="media_hidden_selected_summary">Batch includes %1$d hidden items</string>
+    <string name="media_remove_replaced_selection">Source changed. Deselect the affected items (%1$d)</string>
     <string name="media_rating_filter_current">Rating: %1$s</string>
     <string name="media_rating_all">All ratings</string>
     <string name="media_rating_unrated">Unrated (0 stars)</string>

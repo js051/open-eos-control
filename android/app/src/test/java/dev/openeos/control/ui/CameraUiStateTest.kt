@@ -227,6 +227,36 @@ class CameraUiStateTest {
         assertEquals(settings, settingsForMode(settings, CaptureMode.VIDEO))
     }
 
+    @Test fun aReusedCameraPathMustNotCarryAnOldPreviewOrThumbnailIntoTheNewPhoto() {
+        val original = CameraMediaItem("path", "A.JPG", "image", sizeBytes = 4L,
+            captureTime = "2026-01-01T00:00:00Z", storageScope = "ccapi:card1")
+        val state = CameraUiState(mediaItems = listOf(original), mediaPreviewItem = original,
+            captureReviewItem = original, photoReviewChoices = listOf(original),
+            cameraImportSourceId = original.id, mediaSaveFeedback = mapOf(original.id to MediaSaveFeedback.Saved("test")),
+            mediaPreviewBytes = byteArrayOf(1), mediaThumbnailLoadingIds = setOf(original.id))
+        val model = CameraViewModel()
+        for (changed in listOf(original.copy(sizeBytes = 5L), original.copy(storageScope = "ccapi:card2"),
+            original.copy(captureTime = "2026-01-01T01:00:00Z"))) {
+            val replaced = with(model) { state.withEventMediaItems(listOf(changed), preservePreview = true) }
+            assertNull(replaced.mediaPreviewItem)
+            assertNull(replaced.mediaPreviewBytes)
+            assertNull(replaced.captureReviewItem)
+            assertNull(replaced.cameraImportSourceId)
+            assertTrue(replaced.mediaSaveFeedback.isEmpty())
+            assertTrue(replaced.photoReviewChoices.isEmpty())
+            assertTrue(replaced.mediaThumbnailLoadingIds.isEmpty())
+        }
+        val updated = original.copy(protected = true, rating = 3, captureTime = "2026-01-01T08:00:00+08:00")
+        val refreshed = with(model) { state.withEventMediaItems(listOf(updated)) }
+        assertEquals(original, refreshed.mediaPreviewItem)
+        assertEquals(original, refreshed.captureReviewItem)
+        assertEquals(state.mediaSaveFeedback, refreshed.mediaSaveFeedback)
+        assertFalse(original.conflictsWithSource(original.copy(sizeBytes = null, captureTime = null)))
+        assertEquals(setOf(original.id), refreshed.mediaThumbnailLoadingIds)
+        val partialPage = with(model) { state.withEventMediaItems(emptyList(), preservePreview = true) }
+        assertEquals(original, partialPage.mediaPreviewItem)
+    }
+
     @Test
     fun eventMediaRefreshPreservesCurrentItemsAndClosesRemovedPreview() {
         val retained = CameraMediaItem("media-1", "IMG_0001.JPG", "image", previewAvailable = true)

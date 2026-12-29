@@ -115,7 +115,7 @@ internal class CameraMediaPreviewOwner(
             val stream = if (isVideo) repository.openMediaStream(item) else null
             val preview = if (isVideo) null else try {
                 repository.mediaPreview(item).also {
-                    require(it.item.id == item.id && it.item.name == item.name && it.item.isPhoto) {
+                    require(!it.item.conflictsWithSource(item) && it.item.isPhoto) {
                         "Camera changed the media identity or type before preview decoding."
                     }
                     if (cancellableImageRead) coroutineContext.ensureActive()

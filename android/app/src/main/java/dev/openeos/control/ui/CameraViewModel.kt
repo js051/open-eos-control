@@ -2487,7 +2487,7 @@ class CameraViewModel(
 
     private fun openKnownReview(state: CameraUiState, item: CameraMediaItem) {
         if (!state.supports(CameraFeature.MEDIA_BROWSER) || state.awaitingPhotoReview) return
-        val needsRefresh = state.mediaItems.none { it.id == item.id }
+        val needsRefresh = state.mediaItems.none { !it.conflictsWithSource(item) }
         // A read already in flight may have snapshotted the card before this known capture.
         if (needsRefresh && state.mediaLibraryLoading) cancelMediaLibraryLoad()
         setUiMode(UiMode.MEDIA)
@@ -2580,7 +2580,7 @@ class CameraViewModel(
                 // successor's loading state, even when the opaque ID is reused again.
                 mediaThumbnailJobs.remove(updated.id)?.cancel()
             }
-            _uiState.update { current -> current.withUpdatedMedia(updated) }
+            transitionMediaState { current -> current.withUpdatedMedia(updated) }
         }
     }
 
@@ -3368,7 +3368,11 @@ class CameraViewModel(
                 photo.local?.let { photo.item.id to it }
             }.toMap() else emptyMap()
             val items = plan.current.map(ImportPhoto::item)
-            if ((local.isNotEmpty() && sessionOriginals.candidates(plan.generation, items) != local) ||
+            val selected = items.associateBy(CameraMediaItem::id)
+            val replaced = _uiState.value.mediaItems.any { loaded ->
+                selected[loaded.id]?.conflictsWithSource(loaded) == true
+            }
+            if (replaced || (local.isNotEmpty() && sessionOriginals.candidates(plan.generation, items) != local) ||
                 (profile.byteLimit != null && items.any { it.sizeBytes == null && it.id !in local })) {
                 reportMediaPickerError(context, R.string.serein_review_changed)
                 return
@@ -4774,16 +4778,43 @@ class CameraViewModel(
     // This is an observed metadata signature, not byte/content identity. Rating,
     // protection and other non-identity metadata updates do not invalidate a bitmap.
     private fun CameraMediaItem.hasSameThumbnailSource(other: CameraMediaItem): Boolean =
-        id == other.id && name == other.name && isVisualMedia && other.isVisualMedia && isVideo == other.isVideo
+        id == other.id && isVisualMedia && other.isVisualMedia && !conflictsWithSource(other)
+
+    private fun CameraUiState.reconcileMediaSources(
+        observed: Map<String, CameraMediaItem>,
+        preserveAbsentPreview: Boolean,
+    ): CameraUiState {
+        fun changed(old: CameraMediaItem) = observed[old.id]?.conflictsWithSource(old) == true
+        // A page can omit an open preview, but it cannot replace its known source.
+        val retirePreview = mediaPreviewItem?.let { changed(it) || (!preserveAbsentPreview && it.id !in observed) } == true
+        val retireCapture = captureReviewItem?.let(::changed) == true
+        val feedbackIds = if (mediaSaveFeedback.isEmpty() && cameraImportSourceId == null) emptySet() else mediaItems.mapNotNullTo(hashSetOf()) { item ->
+            item.id.takeIf { (it in mediaSaveFeedback || it == cameraImportSourceId) && changed(item) }
+        }
+        if (!retirePreview && !retireCapture && feedbackIds.isEmpty() && photoReviewChoices.none(::changed)) return this
+        return copy(
+            mediaPreviewItem = mediaPreviewItem.takeUnless { retirePreview },
+            mediaPreviewBytes = mediaPreviewBytes.takeUnless { retirePreview },
+            mediaPreviewLoading = mediaPreviewLoading && !retirePreview,
+            mediaStreamSource = mediaStreamSource.takeUnless { retirePreview },
+            captureReviewItem = captureReviewItem.takeUnless { retireCapture },
+            captureReviewThumbnail = captureReviewThumbnail.takeUnless { retireCapture },
+            captureReviewLoading = captureReviewLoading && !retireCapture,
+            photoReviewChoices = photoReviewChoices.filterNot(::changed),
+            mediaSaveFeedback = mediaSaveFeedback - feedbackIds,
+            cameraImportSourceId = cameraImportSourceId?.takeUnless { it in feedbackIds },
+        )
+    }
 
     private fun CameraUiState.withUpdatedMedia(item: CameraMediaItem): CameraUiState {
         val retainsThumbnail = mediaItems.any { it.hasSameThumbnailSource(item) }
-        return copy(
+        val current = reconcileMediaSources(mapOf(item.id to item), preserveAbsentPreview = true)
+        return current.copy(
             mediaItems = mediaItems.map { current -> if (current.id == item.id) item else current },
             mediaThumbnails = if (retainsThumbnail) mediaThumbnails else mediaThumbnails - item.id,
             mediaThumbnailLoadingIds = if (retainsThumbnail) mediaThumbnailLoadingIds else mediaThumbnailLoadingIds - item.id,
-            mediaPreviewItem = mediaPreviewItem?.let { current -> if (current.id == item.id) item else current },
-            captureReviewItem = captureReviewItem?.let { current -> if (current.id == item.id) item else current },
+            mediaPreviewItem = current.mediaPreviewItem?.let { if (it.id == item.id) item else it },
+            captureReviewItem = current.captureReviewItem?.let { if (it.id == item.id) item else it },
         ).withCanonicalMediaThumbnailCacheOrder()
     }
 
@@ -4791,20 +4822,15 @@ class CameraViewModel(
         items: List<CameraMediaItem>,
         preservePreview: Boolean = false,
     ): CameraUiState {
-        val itemIds = items.mapTo(hashSetOf(), CameraMediaItem::id)
         val previousItems = mediaItems.associateBy(CameraMediaItem::id)
         val retainedThumbnailIds = items.filter { item ->
             previousItems[item.id]?.hasSameThumbnailSource(item) == true
         }.mapTo(hashSetOf(), CameraMediaItem::id)
-        val previewStillExists = preservePreview || mediaPreviewItem?.id in itemIds
-        return copy(
+        val current = reconcileMediaSources(items.associateBy(CameraMediaItem::id), preservePreview)
+        return current.copy(
             mediaItems = items,
             mediaThumbnails = mediaThumbnails.filterKeys(retainedThumbnailIds::contains),
             mediaThumbnailLoadingIds = mediaThumbnailLoadingIds.intersect(retainedThumbnailIds),
-            mediaPreviewItem = mediaPreviewItem.takeIf { previewStillExists },
-            mediaPreviewBytes = mediaPreviewBytes.takeIf { previewStillExists },
-            mediaPreviewLoading = mediaPreviewLoading && previewStillExists,
-            mediaStreamSource = mediaStreamSource.takeIf { previewStillExists },
         ).withCanonicalMediaThumbnailCacheOrder()
     }
 
@@ -4985,7 +5011,7 @@ class CameraViewModel(
                 captureReviewObservation = CaptureReviewObservation.FOUND,
                 captureReviewEvidence = evidence,
                 captureReviewThumbnail = it.captureReviewThumbnail.takeIf { _ ->
-                    item.isVisualMedia && it.captureReviewItem?.id == item.id
+                    it.captureReviewItem?.hasSameThumbnailSource(item) == true
                 },
                 captureReviewLoading = canLoadThumbnail,
             )
@@ -5000,7 +5026,7 @@ class CameraViewModel(
         }
         if (generation != captureReviewGeneration) return
         _uiState.update {
-            if (it.captureReviewItem?.id == item.id) {
+            if (it.captureReviewItem?.hasSameThumbnailSource(item) == true) {
                 it.copy(captureReviewThumbnail = thumbnail, captureReviewLoading = false)
             } else {
                 it

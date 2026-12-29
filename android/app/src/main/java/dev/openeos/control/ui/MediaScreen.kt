@@ -153,7 +153,7 @@ private fun MediaScreenContent(
         selectionTokens = ids.associateWith { selectionTokens[it] ?: newMediaDeleteSelectionToken() }
         val currentItems = state.mediaItems.associateBy(CameraMediaItem::id)
         selectedSnapshots = ids.mapNotNull { id ->
-            (currentItems[id] ?: selectedSnapshots[id])?.let { id to it }
+            (selectedSnapshots[id] ?: currentItems[id])?.let { id to it }
         }.toMap()
         selectedIds = ids.filterTo(linkedSetOf()) { it in selectedSnapshots }
     }
@@ -201,6 +201,18 @@ private fun MediaScreenContent(
     }
     val selectedItems = remember(state.mediaItems, selectedIds) {
         state.mediaItems.filter { it.id in selectedIds }
+    }
+    val replacedIds = remember(selectedItems, selectedSnapshots) {
+        selectedItems.mapNotNullTo(hashSetOf()) { item ->
+            item.id.takeIf { selectedSnapshots[it]?.conflictsWithSource(item) == true }
+        }
+    }
+    if (replacedIds.isNotEmpty()) {
+        LaunchedEffect(replacedIds) {
+            pendingBatchDelete = null
+            batchMetadataSelection = null
+            selectionDrag = null
+        }
     }
     val allDisplayedSelected = displayedItems.isNotEmpty() && displayedItems.all { it.id in selectedIds }
 
@@ -414,7 +426,7 @@ private fun MediaScreenContent(
                 MediaSelectionTopBar(
                     selectedCount = selectedIds.size,
                     allDisplayedSelected = allDisplayedSelected,
-                    busy = state.isBusy(CameraOperation.MEDIA),
+                    busy = state.isBusy(CameraOperation.MEDIA) || replacedIds.isNotEmpty(),
                     downloadSupported = unloadedSelectedCount == 0 && !state.previewMode && state.supports(CameraFeature.MEDIA_DOWNLOAD),
                     sereinSupported = sereinEnabled && unloadedSelectedCount == 0 && !state.previewMode && state.supports(CameraFeature.MEDIA_DOWNLOAD),
                     metadataSupported =
@@ -546,6 +558,14 @@ private fun MediaScreenContent(
                     .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp)
                     .testTag("media-save-cleanup-unconfirmed"),
             )
+        }
+        if (replacedIds.isNotEmpty()) {
+            TextButton(
+                onClick = { updateSelection(selectedIds - replacedIds) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("remove-replaced-selection"),
+            ) {
+                Text(stringResource(R.string.media_remove_replaced_selection, replacedIds.size), color = AppWarning)
+            }
         }
         if (hiddenSelectedCount > 0) {
             // Keep the batch scope visible even after scrolling the date/partial-library details.
