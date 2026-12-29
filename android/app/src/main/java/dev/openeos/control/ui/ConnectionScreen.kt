@@ -42,6 +42,8 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.openeos.control.R
@@ -169,15 +171,24 @@ private fun CcapiConnectionControls(
     ConnectionChoiceSegment(
         firstLabel = stringResource(R.string.preset_http),
         secondLabel = stringResource(R.string.preset_https),
-        firstSelected = state.baseUrl.startsWith("http://") && !state.baseUrl.contains("10.0.2.2"),
+        firstSelected = when {
+            state.ccapiSimulatorMode == true -> null
+            state.baseUrl.trimStart().startsWith("http://", ignoreCase = true) -> true
+            state.baseUrl.trimStart().startsWith("https://", ignoreCase = true) -> false
+            else -> null
+        },
         onFirst = actions.useHttpPreset,
         onSecond = actions.useHttpsPreset,
         tag = "connection-protocol",
     )
     Button(
         onClick = actions.useSimulatorPreset,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = AppSurfaceHigh, contentColor = AppText),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .semantics { selected = state.ccapiSimulatorMode == true },
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (state.ccapiSimulatorMode == true) AppBorder else AppSurfaceHigh,
+            contentColor = if (state.ccapiSimulatorMode == true) AppAccent else AppText,
+        ),
         shape = RoundedCornerShape(6.dp),
     ) {
         Icon(painterResource(LucideR.drawable.lucide_ic_monitor_play), null, Modifier.size(20.dp))
