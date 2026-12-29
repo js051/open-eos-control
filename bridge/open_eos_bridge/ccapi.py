@@ -4169,7 +4169,10 @@ class CcapiSession:
                     )
                     item = item.model_copy(update={"size_bytes": size, "content_type": content_type})
 
-                    def stream(active: CcapiStreamResponse = response) -> Iterator[bytes]:
+                    def stream(
+                        active: CcapiStreamResponse = response,
+                        expected: int | None = strict_length,
+                    ) -> Iterator[bytes]:
                         with self._lock:
                             received = 0
                             try:
@@ -4185,7 +4188,7 @@ class CcapiSession:
                                     yield chunk
                                 if cancellation is not None:
                                     cancellation.check()
-                                if received == 0 or (strict_length is not None and received != strict_length):
+                                if received == 0 or (expected is not None and received != expected):
                                     raise BridgeError(
                                         "MEDIA_LENGTH_MISMATCH", "Camera did not return a complete original.",
                                         status_code=502, feature=CameraFeature.MEDIA_DOWNLOAD.value,
