@@ -590,18 +590,23 @@ class CcapiMediaInventoryTest {
     }
 
     @Test
-    fun normalManualDownloadKeepsItsExistingResponseEnvelopePolicy() = runTest {
+    fun normalManualDownloadRejectsPartialResponsesBeforeWritingEvenForACompleteJpeg() = runTest {
         val jpeg = fixedOriginalJpeg()
         val range = "bytes 0-${jpeg.lastIndex}/${jpeg.size}"
-        for ((status, contentRange) in listOf(201 to null, 206 to range, 200 to range, 200 to "")) {
+        for ((status, contentRange) in listOf(201 to null, 206 to null, 206 to range, 200 to range, 200 to "")) {
             val client = realClient()
             val path = "$photos/IMG_0001.JPG"
             fixtures[path] = Fixture(status = status, bytes = jpeg, headers = mapOf("Content-Type" to "image/jpeg") +
                 (contentRange?.let { mapOf("Content-Range" to it) } ?: emptyMap()))
             val output = ByteArrayOutputStream()
-            val result = client.downloadMedia(mediaItem(path).copy(sizeBytes = jpeg.size.toLong()), output)
-            assertEquals(jpeg.size.toLong(), result.bytesTransferred)
-            assertArrayEquals(jpeg, output.toByteArray())
+            val progress = mutableListOf<CameraMediaTransferProgress>()
+            val failure = runCatching {
+                client.downloadMedia(mediaItem(path).copy(sizeBytes = jpeg.size.toLong()), output, progress::add)
+            }.exceptionOrNull()
+            assertTrue(failure is java.io.IOException)
+            assertEquals(0, output.size())
+            assertTrue(progress.isEmpty())
+            assertFalse(CameraFeature.MEDIA_DOWNLOAD in client.observedFeatureSnapshot())
             assertEquals(listOf(path), requestedPaths())
         }
     }

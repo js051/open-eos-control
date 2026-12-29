@@ -1604,6 +1604,8 @@ class CcapiClient(
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Exception) {
+            // OkHttp may signal call.cancel() as an IOException before coroutine cancellation is delivered.
+            currentCoroutineContext().ensureActive()
             if (evidence.responseEvidence() == RecordingResponseEvidence.UNKNOWN) {
                 throw RecordingCommandUnconfirmedException(command, exception)
             }
