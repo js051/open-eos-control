@@ -33,6 +33,9 @@ internal enum class ProductPage {
 internal class WorkshopLink private constructor(
     private val section: String, val postId: String?, val replyId: String?, private val memberId: String?,
 ) {
+    override fun equals(other: Any?) = other is WorkshopLink && discussion == other.discussion
+    override fun hashCode() = discussion.hashCode()
+
     val original get() = if (postId != null) "$WEB/$section?post=$postId" else "$WEB/$section?member=$memberId"
     val discussion get() = original + (replyId?.let { "&reply=$it" } ?: "")
     val workshopPost get() = postId?.takeIf { section == "workshop" }

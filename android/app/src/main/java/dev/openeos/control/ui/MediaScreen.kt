@@ -80,7 +80,7 @@ private class MediaScreenSessionKey(private val info: CameraInfo?, private val g
 
 @Composable
 private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActions, currentOwner: () -> MediaMetadataOwner) {
-    val sereinEnabled = LocalPhotography.current?.serein != false
+    val sereinEnabled = LocalPhotography.current?.canImport != false
     val actionGate = MediaScreenActionGate(MediaMetadataOwner(state.info, state.mediaSessionGeneration), currentOwner)
     // Check the originating screen before the ViewModel/picker can capture the current camera.
     // This also prevents old viewer dismissals and thumbnail disposal from cancelling new work.

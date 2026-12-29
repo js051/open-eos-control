@@ -172,6 +172,8 @@ GitHub Actions 會建置未簽章的 Simulator App bundle、確認 ICON／語系
 
 Android [攝影工具](docs/validation/android-photography-tools.zh-TW.md)可開啟指定作品、原始討論、產品支援，並將選定的配方版本交給相容的編修端。各入口可停用，拍攝不用帳號；相機 App 不會代為上傳照片、診斷或發文。
 
+**照著拍（Android 開發中）：** 從攝影工具選一張本機照片，可與取景畫面並排比較或調整疊圖透明度。設定由你手動調整，監看 LUT 和參考圖都不會寫進原檔。本機參考可離線使用，仍待以作者授權的正式社群作品驗收。
+
 `contracts/camera-import/v1` 定義把相機媒體交給相簿或編修 App 的版本化邊界。Open EOS Control 保有 CCAPI／PTP／Bridge session、能力偵測、相機媒體 representations、可恢復傳輸與 transport 完整性證據；Serein 等消費端則負責 staging、完整內容雜湊、Catalog 原子提交、RAW／JPG 顯影、sidecar、匯出與長期相簿管理。Android 可用暫時唯讀授權把單一素材或多選結果交給已安裝的相容接收端，且必須驗證回傳的整批回執後才會顯示成功。
 
 從 v0.6.0 Development Preview 起，Release 會附帶 JSON Schema／fixtures ZIP 與純 Kotlin contract JAR，使用獨立的契約 artifact 版號，並納入 Release provenance 與 checksum。契約會拒絕 transport locator 與私人識別資料；群組資訊只能當提示；精確重複只接受可信的完整強雜湊，或消費端完整收完後計算的 SHA-256；匯入 receipt 永遠不授權刪除相機媒體。詳見 [繁中契約說明](contracts/camera-import/v1/README.zh-TW.md)。

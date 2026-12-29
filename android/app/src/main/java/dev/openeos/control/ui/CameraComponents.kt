@@ -208,11 +208,21 @@ fun CaptureReviewButton(
     }
     val item = state.captureReviewItem
     val waitingForNewMedia = state.captureReviewStatus != CaptureReviewStatus.IDLE
-    val hasNotice = waitingForNewMedia || state.captureStatusReadbackFailed
-    var showStatus by remember(state.info) { mutableStateOf(false) }
+    val awaitingPhoto = state.awaitingPhotoReview
+    val choosePhoto = state.photoReviewChoices.size > 1
+    val hasNotice = waitingForNewMedia || state.captureStatusReadbackFailed || awaitingPhoto || choosePhoto
+    var showStatus by remember(state.info, state.photoReviewToken) { mutableStateOf(false) }
+    var openWhenReady by remember(state.info, state.photoReviewToken) { mutableStateOf(false) }
     LaunchedEffect(hasNotice) { if (!hasNotice) showStatus = false }
+    LaunchedEffect(openWhenReady, awaitingPhoto, state.photoReviewToken) {
+        if (!openWhenReady || awaitingPhoto) return@LaunchedEffect
+        openWhenReady = false
+        if (hasNotice) showStatus = true
+        else if (state.captureReviewObservation == CaptureReviewObservation.FOUND && item != null) actions.openCaptureReview()
+    }
     val enabled = item != null || hasNotice
     val description = when {
+        awaitingPhoto -> stringResource(R.string.capture_review_wait_photo)
         state.captureReviewStatus == CaptureReviewStatus.SEARCHING -> stringResource(R.string.capture_review_searching)
         state.captureReviewStatus == CaptureReviewStatus.NOT_READY -> stringResource(
             if (state.captureReviewEvidence.noCandidateWithFinalReadFailure) R.string.capture_review_no_candidate_read_failed
@@ -220,6 +230,7 @@ fun CaptureReviewButton(
         )
         state.captureReviewStatus == CaptureReviewStatus.READ_FAILED -> stringResource(R.string.capture_review_read_failed)
         state.captureStatusReadbackFailed -> stringResource(R.string.capture_status_readback_failed)
+        choosePhoto -> stringResource(R.string.capture_review_choose_photo)
         item != null -> stringResource(R.string.open_latest_media_named, item.name)
         else -> stringResource(R.string.open_latest_media)
     }
@@ -233,7 +244,11 @@ fun CaptureReviewButton(
                 .size(64.dp)
                 .testTag("capture-review-button")
                 .clickable(enabled = enabled) {
-                    if (hasNotice) showStatus = true else actions.openCaptureReview()
+                    when {
+                        awaitingPhoto -> openWhenReady = true
+                        hasNotice -> showStatus = true
+                        else -> actions.openCaptureReview()
+                    }
                 }
                 .semantics {
                     contentDescription = description
@@ -271,7 +286,7 @@ fun CaptureReviewButton(
                             modifier = Modifier.size(24.dp),
                         )
                     }
-                    if (state.captureReviewLoading) {
+                    if (state.captureReviewLoading || awaitingPhoto) {
                         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)))
                         CircularProgressIndicator(
                             modifier = Modifier.size(22.dp),
@@ -283,7 +298,17 @@ fun CaptureReviewButton(
             }
         }
     }
-    if (showStatus) {
+    if (openWhenReady && awaitingPhoto) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { openWhenReady = false },
+            text = { Text(stringResource(R.string.capture_review_wait_photo)) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { openWhenReady = false }, modifier = Modifier.testTag("capture-review-stop-waiting")
+                ) { Text(stringResource(R.string.capture_review_stop_waiting)) }
+            },
+        )
+    } else if (showStatus) {
         CaptureReviewStatusDialog(state, actions) { showStatus = false }
     }
 }
@@ -1120,12 +1145,14 @@ fun LiveViewFrame(state: CameraUiState, actions: CameraActions, modifier: Modifi
             .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .cameraPreviewViewport(state)
-                .testTag("live-view-viewport"),
-            contentAlignment = Alignment.Center,
+        val reference = LocalPhotography.current?.reference?.takeIf {
+            state.uiMode == UiMode.CONTROL && it.photo != null
+        }
+        val reserveControls = state.hudVisible && reference?.visible == true && reference.mode == ReferenceMode.COMPARE
+        ReferenceViewport(
+            modifier = Modifier.fillMaxSize().cameraPreviewViewport(state)
+                .then(if (reserveControls) Modifier.padding(bottom = 68.dp) else Modifier),
+            display = reference,
         ) {
             when {
                 state.previewMode -> BoxWithConstraints(
@@ -1218,10 +1245,14 @@ fun LiveViewFrame(state: CameraUiState, actions: CameraActions, modifier: Modifi
             }
             }
 
+            val hasPicture = !state.previewMode && state.liveViewAutoRefresh &&
+                (bitmap != null || (state.liveViewFrameUrl != null && loadedFrameBitmap != null) ||
+                    (state.nativeLiveViewSession != null && state.liveViewDiagnostics.lastFrameAtMillis != null))
+            if (hasPicture || state.previewMode) ReferenceLayer(reference, displayAspectRatio)
             Box(
                 Modifier
                     .fillMaxSize()
-                    .pointerInput(canTap, tapAction, sourceAspectRatio) {
+                    .pointerInput(canTap, tapAction, displayAspectRatio) {
                         detectTapGestures { offset ->
                             if (canTap) {
                                 mapLiveViewTap(
@@ -1283,13 +1314,10 @@ fun LiveViewFrame(state: CameraUiState, actions: CameraActions, modifier: Modifi
                     }
                 }
             }
-            val hasFocusImage = !state.previewMode && state.liveViewAutoRefresh &&
-                (bitmap != null || (state.liveViewFrameUrl != null && loadedFrameBitmap != null) ||
-                    (state.nativeLiveViewSession != null && state.liveViewDiagnostics.lastFrameAtMillis != null))
-            if (hasFocusImage) {
+            if (hasPicture) {
                 CameraReportedFocusOverlay(state.cameraFocusInfo, state.cameraFocusInfoAtMillis, sourceAspectRatio, displayAspectRatio)
             }
-            if (!hasFocusImage || state.cameraFocusInfo?.frames.isNullOrEmpty() ||
+            if (!hasPicture || state.cameraFocusInfo?.frames.isNullOrEmpty() ||
                 state.cameraFocusInfo?.let { !focusInfoMatchesImage(it, sourceAspectRatio) } == true ||
                 state.focusFeedback != FocusFeedback.ACCEPTED
             ) {
@@ -1335,6 +1363,18 @@ fun LiveViewFrame(state: CameraUiState, actions: CameraActions, modifier: Modifi
             )
         }
         val targetMagnification = state.nextLiveViewMagnification()
+        if (reference != null && state.hudVisible) {
+            val hasMagnification = state.supports(CameraFeature.LIVE_VIEW_MAGNIFICATION) && targetMagnification != null
+            val hasAf = state.capabilities?.heldAutofocusSupported == true || state.autofocusHoldState != AutofocusHoldState.IDLE
+            ReferenceShortcuts(
+                display = reference,
+                bottom = liveViewOverlayBottomPadding(state),
+                startInset = if (state.supports(CameraFeature.CLICK_WHITE_BALANCE)) 68.dp else 12.dp,
+                endInset = 12.dp + (if (hasMagnification) 56.dp else 0.dp) + (if (hasAf) 64.dp else 0.dp),
+                onSettings = actions.openPhotography,
+                modifier = Modifier.align(Alignment.BottomCenter).zIndex(1f),
+            )
+        }
         if (state.connected &&
             ((state.capabilities?.heldAutofocusSupported == true && state.uiMode == UiMode.CONTROL && state.hudVisible && state.activeSettingPicker == null) ||
                 state.autofocusHoldState != AutofocusHoldState.IDLE)) {
@@ -1408,7 +1448,7 @@ private data class LiveViewLutRequest(
     val lut: CubeLut?,
 )
 
-private fun Modifier.fitLiveViewContent(aspectRatio: Float): Modifier = layout { measurable, constraints ->
+internal fun Modifier.fitLiveViewContent(aspectRatio: Float): Modifier = layout { measurable, constraints ->
     val availableWidth = constraints.maxWidth.coerceAtLeast(1)
     val availableHeight = constraints.maxHeight.coerceAtLeast(1)
     val availableAspect = availableWidth.toFloat() / availableHeight

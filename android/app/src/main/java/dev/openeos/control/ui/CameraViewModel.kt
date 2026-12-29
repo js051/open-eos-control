@@ -393,6 +393,14 @@ class CameraViewModel(
         val intent: MediaReviewIntent,
     )
     private var pendingCaptureReview: CaptureReviewAttempt? = null
+
+    // A listing proves which files appeared, not which one belongs to this press.
+    private fun CaptureReviewAttempt?.photoChoices(items: List<CameraMediaItem>): List<CameraMediaItem> {
+        if (this?.intent != MediaReviewIntent.PHOTO) return emptyList()
+        return items.asSequence().filter { it.isPhoto && it.id !in previousIds }.distinctBy { it.id }
+            .take(CAPTURE_REVIEW_REQUEST_ITEMS).toList().takeIf { it.size > 1 }.orEmpty()
+    }
+
     private class RecordingAttempt(
         val command: RecordingCommand, val generation: Long, val connection: CameraInfo?,
         val previousIds: Set<String>, val access: RecordingAccess?, val priorStopRequired: Boolean,
@@ -1888,7 +1896,7 @@ class CameraViewModel(
         }
         val previousReviewIds = visibleMediaIds()
         // A newer shutter attempt supersedes every older review, even before its ACK arrives.
-        cancelCaptureReview()
+        cancelCaptureReview(forPhoto = true)
         val generation = cameraSessionGeneration
         val connection = _uiState.value.info
         fun stillOwnsCapture() = generation == cameraSessionGeneration && _uiState.value.info === connection
@@ -2459,8 +2467,17 @@ class CameraViewModel(
 
     fun openCaptureReview() {
         val state = _uiState.value
-        if (!state.supports(CameraFeature.MEDIA_BROWSER)) return
-        val item = state.captureReviewItem ?: return
+        openKnownReview(state, state.captureReviewItem ?: return)
+    }
+
+    fun selectCaptureReview(token: Long, id: String) {
+        val state = _uiState.value
+        if (token != state.photoReviewToken) return
+        openKnownReview(state, state.photoReviewChoices.singleOrNull { it.id == id } ?: return)
+    }
+
+    private fun openKnownReview(state: CameraUiState, item: CameraMediaItem) {
+        if (!state.supports(CameraFeature.MEDIA_BROWSER) || state.awaitingPhotoReview) return
         val needsRefresh = state.mediaItems.none { it.id == item.id }
         // A read already in flight may have snapshotted the card before this known capture.
         if (needsRefresh && state.mediaLibraryLoading) cancelMediaLibraryLoad()
@@ -3509,7 +3526,7 @@ class CameraViewModel(
     private fun publishCameraHandoffOutcome(context: Context, lease: CameraImportHandoffLease<CameraImportHandoffSession>,
         outcome: CameraImportHandoffOutcome,
     ) {
-        photography.result(lease.token, outcome.summary)
+        photography.result(lease.token, outcome.summary, lease.session?.singleFilename)
         if (lease.origin != CameraImportHandoffOrigin.CAMERA || lease.cameraGeneration != cameraSessionGeneration) return
         val error = when (outcome.issue) {
             CameraImportHandoffIssue.LAUNCH_FAILED -> context.getString(R.string.serein_launch_failed)
@@ -4643,6 +4660,8 @@ class CameraViewModel(
         captureReviewItem = null,
         captureReviewThumbnail = null,
         captureReviewLoading = false,
+        photoReviewToken = null,
+        photoReviewChoices = emptyList(),
         mediaSaveFeedback = emptyMap(),
         mediaWorklistUnavailable = false,
         foregroundJpegImport = ForegroundJpegImportStatus(),
@@ -4710,6 +4729,7 @@ class CameraViewModel(
             mediaPreviewLoading = mediaPreviewLoading && !deletesOpenPreview,
             mediaStreamSource = mediaStreamSource.takeUnless { deletesOpenPreview },
             captureReviewItem = captureReviewItem.takeUnless { deletesCaptureReview },
+            photoReviewChoices = if (deletesCaptureReview) emptyList() else photoReviewChoices.filterNot { it.id == item.id },
             captureReviewThumbnail = captureReviewThumbnail.takeUnless { deletesCaptureReview },
             captureReviewLoading = captureReviewLoading && !deletesCaptureReview,
             lastDownloadedMediaName = lastDownloadedMediaName.takeUnless { it == item.name },
@@ -4813,6 +4833,7 @@ class CameraViewModel(
         val state = _uiState.value
         if (!state.connected || state.previewMode || !state.supports(CameraFeature.MEDIA_BROWSER)) return
         val attempt = pendingCaptureReview
+        if (state.awaitingPhotoReview && attempt == null) return
         val sessionGeneration = cameraSessionGeneration
         val connection = state.info
         val generation = beginCaptureReviewLoad()
@@ -4820,6 +4841,7 @@ class CameraViewModel(
             sessionGeneration == cameraSessionGeneration && _uiState.value.info === connection
         var terminalResultAccepted = false
         captureReviewJob = viewModelScope.launch {
+            var choices = emptyList<CameraMediaItem>()
             val result = awaitCaptureReviewItem(
                 previousIds = attempt?.previousIds.orEmpty(),
                 retryDelaysMillis = CAPTURE_REVIEW_RETRY_DELAYS_MILLIS,
@@ -4832,6 +4854,7 @@ class CameraViewModel(
                     coroutineContext.ensureActive()
                     if (stillOwnsReview()) {
                         // Remember only the existing bounded listing; never issue a baseline scan.
+                        choices = attempt.photoChoices(items)
                         captureReviewCandidates = CaptureReviewCandidates(
                             items.take(CAPTURE_REVIEW_REQUEST_ITEMS).mapTo(mutableSetOf()) { it.id },
                             sessionGeneration,
@@ -4844,7 +4867,7 @@ class CameraViewModel(
             if (!stillOwnsReview()) return@launch
             terminalResultAccepted = true
             when (result) {
-                is CaptureReviewResult.Found -> publishCaptureReview(result.item, generation, result.evidence)
+                is CaptureReviewResult.Found -> publishCaptureReview(result.item, generation, result.evidence, choices)
                 is CaptureReviewResult.NotReady, is CaptureReviewResult.ReadFailed -> _uiState.update { it.copy(
                     captureReviewLoading = false,
                     captureReviewStatus = when {
@@ -4875,6 +4898,8 @@ class CameraViewModel(
 
     private fun refreshCaptureReview(items: List<CameraMediaItem>) {
         if (captureReviewJob?.isActive == true) return
+        // An event can arrive during readback, before the shutter's own bounded review starts.
+        if (_uiState.value.awaitingPhotoReview && pendingCaptureReview == null) return
         val attempt = pendingCaptureReview
         val selected = selectCaptureReviewItem(items, attempt?.intent ?: MediaReviewIntent.RECENT, attempt?.previousIds.orEmpty())
         // Event/gallery refreshes must not turn the old image into this attempt's result.
@@ -4894,8 +4919,10 @@ class CameraViewModel(
             }
             return
         }
+        val existing = _uiState.value.photoReviewChoices
+        val choices = if (attempt == null && existing.any { it.id == selected.id }) existing else attempt.photoChoices(items)
         val generation = beginCaptureReviewLoad()
-        captureReviewJob = viewModelScope.launch { publishCaptureReview(selected, generation) }.also { job ->
+        captureReviewJob = viewModelScope.launch { publishCaptureReview(selected, generation, choices = choices) }.also { job ->
             job.invokeOnCompletion {
                 if (captureReviewJob === job) captureReviewJob = null
             }
@@ -4917,6 +4944,7 @@ class CameraViewModel(
         item: CameraMediaItem,
         generation: Long,
         evidence: CaptureReviewEvidence = CaptureReviewEvidence(1, 0, CaptureReviewRead.SUCCESS),
+        choices: List<CameraMediaItem> = emptyList(),
     ) {
         if (generation != captureReviewGeneration) return
         pendingCaptureReview = null
@@ -4925,6 +4953,7 @@ class CameraViewModel(
         _uiState.update {
             it.copy(
                 captureReviewItem = item,
+                photoReviewChoices = choices,
                 captureReviewStatus = CaptureReviewStatus.IDLE,
                 captureReviewObservation = CaptureReviewObservation.FOUND,
                 captureReviewEvidence = evidence,
@@ -4952,7 +4981,7 @@ class CameraViewModel(
         }
     }
 
-    private fun cancelCaptureReview() {
+    private fun cancelCaptureReview(forPhoto: Boolean = false) {
         captureReviewGeneration += 1
         captureReviewJob?.cancel()
         captureReviewJob = null
@@ -4963,6 +4992,8 @@ class CameraViewModel(
         }
         _uiState.update { it.copy(
             captureReviewLoading = false,
+            photoReviewToken = if (forPhoto && it.supports(CameraFeature.MEDIA_BROWSER)) captureReviewGeneration else null,
+            photoReviewChoices = emptyList(),
             captureReviewStatus = CaptureReviewStatus.IDLE,
             captureReviewObservation = CaptureReviewObservation.UNREAD,
             captureReviewEvidence = CaptureReviewEvidence(),

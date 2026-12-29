@@ -69,6 +69,30 @@ class CameraCapturePreviewListingTest {
         }
     }
 
+    @Test fun pendingShutterCannotOpenThePreviousPhotoAsTheNewOne() = runBlocking {
+        val ack = peer.gateNextShutter()
+        viewModel.captureStill()
+        assertTrue(pumpUntil { ack.entered.count == 0L })
+        assertEquals("old", viewModel.uiState.value.captureReviewItem?.id)
+        assertTrue(viewModel.uiState.value.awaitingPhotoReview)
+        viewModel.openCaptureReview()
+        assertEquals(UiMode.CONTROL, viewModel.uiState.value.uiMode)
+        assertTrue(peer.previewReads.isEmpty())
+        ack.release.countDown()
+        assertTrue(pumpUntil { viewModel.uiState.value.captureReviewItem?.id == "new" })
+        assertFalse(viewModel.uiState.value.awaitingPhotoReview)
+        val review = viewModel.uiState.value
+        val token = requireNotNull(review.photoReviewToken)
+        assertEquals(listOf("new", "sibling"), review.photoReviewChoices.map { it.id })
+        viewModel.selectCaptureReview(token - 1L, "new")
+        viewModel.selectCaptureReview(token, "old")
+        assertEquals(UiMode.CONTROL, viewModel.uiState.value.uiMode)
+        viewModel.selectCaptureReview(token, "sibling")
+        assertTrue(pumpUntil { viewModel.uiState.value.mediaPreviewItem?.id == "sibling" && !viewModel.uiState.value.busy })
+        assertEquals(listOf("/ccapi/media/sibling"), peer.previewReads.toList())
+        assertEquals(1, peer.captureWrites.get())
+    }
+
     @Test fun firstCapturePreviewKeepsItsListingAndCanNavigateToTheNextItem() = runBlocking {
         capture()
         assertTrue(viewModel.uiState.value.mediaItems.isEmpty())
@@ -328,6 +352,8 @@ private class PreviewListingPeer {
     class Gate(val entered: CountDownLatch = CountDownLatch(1), val release: CountDownLatch = CountDownLatch(1))
     private val gates = CopyOnWriteArrayList<Gate>()
     private val nextListing = AtomicReference<Gate?>()
+    private val nextShutter = AtomicReference<Gate?>()
+    fun gateNextShutter() = Gate().also { gates += it; nextShutter.set(it) }
     private val secondNativePage = AtomicReference<Gate?>()
     @Volatile private var nativePartialAlbum = false
     fun gateSecondNativePage() = Gate().also { gates += it; secondNativePage.set(it); nativePartialAlbum = true }
@@ -365,6 +391,10 @@ private class PreviewListingPeer {
                     (path == "/ccapi/capture/still" || path.endsWith("/shutterbutton")) && request.method == "POST" -> {
                         captureAutofocus += JSONObject(request.body.readUtf8()).getBoolean("af")
                         captureWrites.incrementAndGet()
+                        nextShutter.getAndSet(null)?.let { gate ->
+                            gate.entered.countDown()
+                            check(gate.release.await(5, TimeUnit.SECONDS)) { "Shutter response was not released" }
+                        }
                         json("{}")
                     }
                     path == "/ccapi/media" -> {

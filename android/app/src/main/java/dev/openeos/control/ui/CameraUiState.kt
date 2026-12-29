@@ -131,6 +131,8 @@ data class CameraUiState(
     val captureReviewItem: CameraMediaItem? = null,
     val captureReviewThumbnail: Bitmap? = null,
     val captureReviewLoading: Boolean = false,
+    val photoReviewToken: Long? = null,
+    val photoReviewChoices: List<CameraMediaItem> = emptyList(),
     val captureReviewStatus: CaptureReviewStatus = CaptureReviewStatus.IDLE,
     val captureReviewObservation: CaptureReviewObservation = CaptureReviewObservation.UNREAD,
     val captureReviewEvidence: CaptureReviewEvidence = CaptureReviewEvidence(),
@@ -225,6 +227,13 @@ data class CameraUiState(
 
     fun supports(feature: CameraFeature): Boolean =
         capabilities?.matrix?.supports(feature) ?: false
+
+    val awaitingPhotoReview: Boolean
+        get() = photoReviewToken != null && (
+            captureReviewStatus == CaptureReviewStatus.SEARCHING ||
+                (captureReviewStatus == CaptureReviewStatus.IDLE && captureReviewObservation == CaptureReviewObservation.UNREAD &&
+                    CameraOperation.CAPTURE in pendingOperations)
+            )
 
     val busy: Boolean
         get() = pendingOperations.isNotEmpty() || bulbExposureActive || shutterReleaseUnconfirmed || bridgeBulbStopRequired || maintenanceSuspended

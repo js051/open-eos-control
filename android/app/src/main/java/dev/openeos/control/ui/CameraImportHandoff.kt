@@ -53,6 +53,7 @@ data class CameraImportHandoffSession(
     val mediaIds: Set<String>,
     val expectedOriginals: Map<String, CameraImportOriginalEvidence>,
     val itemCount: Int,
+    val singleFilename: String? = null,
 )
 
 data class CameraImportOriginalEvidence(
@@ -447,6 +448,7 @@ internal class CameraImportHandoffStorage(
             mediaIds = originals.keys,
             expectedOriginals = originals,
             itemCount = staged.size,
+            singleFilename = items.singleOrNull()?.descriptor?.filename,
         )
     }
 

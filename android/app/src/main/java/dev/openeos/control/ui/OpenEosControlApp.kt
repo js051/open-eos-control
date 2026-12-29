@@ -121,6 +121,11 @@ fun OpenEosControlApp(
         label = "camera-control-rotation",
     )
     LaunchedEffect(viewModel) { viewModel.initialize(context) }
+    LaunchedEffect(viewModel, lifecycleState, viewModel.photography.serein) {
+        if (lifecycleState == Lifecycle.State.RESUMED) {
+            viewModel.photography.refreshReceivers(context.applicationContext, viewModel.cameraImportTargetPackage)
+        }
+    }
     LaunchedEffect(incomingWorkshop) {
         if (incomingWorkshop == null) return@LaunchedEffect
         val flow = viewModel.photography
@@ -221,6 +226,7 @@ fun OpenEosControlApp(
         tapFocus = viewModel::tapFocus,
         clickWhiteBalance = viewModel::clickWhiteBalance,
         openCaptureReview = viewModel::openCaptureReview,
+        selectCaptureReview = viewModel::selectCaptureReview,
         retryCaptureReview = viewModel::retryCaptureReview,
         refreshMedia = viewModel::refreshMedia,
         setMediaLibraryScope = viewModel::setMediaLibraryScope,
@@ -325,7 +331,7 @@ fun OpenEosControlApp(
             }
             LanguageSettingsSheet(state, actions)
             if (showPhotographyTools) {
-                PhotographyTools(viewModel.photography, transferring = handoff.busy || review != null,
+                PhotographyTools(viewModel.photography, state, actions, transferring = handoff.busy || review != null,
                     onDismiss = { showPhotographyTools = false })
             }
             if (showSavedJpegs) {
@@ -566,6 +572,7 @@ data class CameraActions(
     val tapFocus: (Double, Double) -> Unit,
     val clickWhiteBalance: (Double, Double) -> Unit,
     val openCaptureReview: () -> Unit = {},
+    val selectCaptureReview: (Long, String) -> Unit = { _, _ -> },
     val retryCaptureReview: () -> Unit = {},
     val refreshMedia: () -> Unit,
     val setMediaLibraryScope: (MediaLibraryScope) -> Unit = {},

@@ -3,6 +3,7 @@ package dev.openeos.control.ui
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,12 +34,22 @@ import kotlinx.coroutines.withContext
 internal class SelectedRecipe(val version: RecipeReference, val source: WorkshopPost?, val bytes: ByteArray)
 
 // Only switches persist. Neither the original URLs nor recipe or camera data become preferences.
-internal class PhotographyWorkflow(private val scope: CoroutineScope) {
+internal class PhotographyWorkflow(
+    private val scope: CoroutineScope,
+    private val workshop: PublicWorkshop = PublicWorkshop(),
+) {
     private var prefs: SharedPreferences? = null
     var serein by mutableStateOf(true)
         private set
+    var canImport by mutableStateOf(false)
+        private set
+    var canReviewRecipe by mutableStateOf(false)
+        private set
     var guzzzi by mutableStateOf(true)
         private set
+    var referenceEnabled by mutableStateOf(true)
+        private set
+    val reference = ReferenceDisplay()
     var post by mutableStateOf<WorkshopPost?>(null)
         private set
     var linkDraft by mutableStateOf("")
@@ -50,18 +61,25 @@ internal class PhotographyWorkflow(private val scope: CoroutineScope) {
     private var task: Job? = null
     private var sentToken: Long? = null
     private var sentRecipe: SelectedRecipe? = null
+    var importedFilename by mutableStateOf<String?>(null)
+        private set
     private var confirmed by mutableStateOf<CameraImportReceiptSummary?>(null, androidx.compose.runtime.referentialEqualityPolicy())
 
     fun sending(token: Long) {
         sentToken = token
         sentRecipe = pinned
+        importedFilename = null
         confirmed = null
     }
 
-    fun result(token: Long, summary: CameraImportReceiptSummary?) {
+    fun result(token: Long, summary: CameraImportReceiptSummary?, singleFilename: String?) {
         if (sentToken != token) return
         sentToken = null
-        if (summary != null && summary.imported + summary.duplicates > 0 && pinned === sentRecipe) confirmed = summary
+        if (summary != null && summary.completed > 0 && sentRecipe != null && pinned === sentRecipe) {
+            confirmed = summary
+            // Duplicate originals may already have a different name in the receiving library.
+            importedFilename = singleFilename?.takeIf { summary.imported == 1 }
+        }
         sentRecipe = null
     }
 
@@ -71,11 +89,30 @@ internal class PhotographyWorkflow(private val scope: CoroutineScope) {
         prefs = preferences
         serein = preferences.getBoolean("integration_serein", true)
         guzzzi = preferences.getBoolean("integration_guzzzi", true)
+        referenceEnabled = preferences.getBoolean("integration_reference", true)
+    }
+
+    suspend fun refreshReceivers(context: Context, importPackage: String) {
+        if (!serein) return
+        val (imports, recipes) = withContext(Dispatchers.IO) {
+            val imports = runCatching { SereinImportIntents.isAvailable(context, importPackage) }.getOrDefault(false)
+            val uri = Uri.parse("content://${context.packageName}.camera_import/workshop_recipe/probe.json")
+            val recipes = runCatching {
+                val target = recipeReviewIntent(uri).resolveActivityInfo(context.packageManager, PackageManager.MATCH_DEFAULT_ONLY)
+                target != null && target.exported && target.enabled &&
+                    target.packageName == CameraImportAndroidIntentV1.OPEN_NEGATIVE_PACKAGE
+            }.getOrDefault(false)
+            imports to recipes
+        }
+        canImport = serein && imports
+        canReviewRecipe = serein && recipes
     }
 
     fun enableSerein(value: Boolean) {
         if (!value) {
             forgetRecipe()
+            canImport = false
+            canReviewRecipe = false
         }
         serein = value
         prefs?.edit()?.putBoolean("integration_serein", value)?.apply()
@@ -85,10 +122,34 @@ internal class PhotographyWorkflow(private val scope: CoroutineScope) {
         if (!value) {
             forgetPost()
             linkDraft = ""
+            if (reference.photo?.source != null) reference.display(null)
             if (pinned?.source != null) forgetRecipe()
         }
         guzzzi = value
         prefs?.edit()?.putBoolean("integration_guzzzi", value)?.apply()
+    }
+
+    fun enableReference(value: Boolean) {
+        if (!value) {
+            cancel()
+            reference.display(null)
+        }
+        referenceEnabled = value
+        prefs?.edit()?.putBoolean("integration_reference", value)?.apply()
+    }
+
+    fun chooseLocalReference(context: Context, uri: Uri) {
+        if (!referenceEnabled) return
+        val app = context.applicationContext
+        read(R.string.reference_unreadable, { readLocalReference(app, uri) }, reference::display)
+    }
+
+    fun useAuthorizedPreview(context: Context, source: WorkshopPost) {
+        if (!referenceEnabled || !guzzzi || post !== source || !source.hasPreview) return
+        val app = context.applicationContext
+        read(R.string.workshop_unavailable, {
+            decodeReference(app, workshop.authorizedPreview(source), source)
+        }, reference::display)
     }
 
     fun forgetPost() {
@@ -100,6 +161,7 @@ internal class PhotographyWorkflow(private val scope: CoroutineScope) {
         cancel()
         pinned = null
         sentRecipe = null
+        importedFilename = null
         confirmed = null
     }
 
@@ -109,7 +171,7 @@ internal class PhotographyWorkflow(private val scope: CoroutineScope) {
         error = null
     }
 
-    private fun <T> read(invalid: Int, work: () -> T, apply: (T) -> Unit) {
+    private fun <T> read(invalid: Int, work: suspend () -> T, apply: (T) -> Unit) {
         cancel()
         busy = true
         task = scope.launch {
@@ -124,7 +186,8 @@ internal class PhotographyWorkflow(private val scope: CoroutineScope) {
                 error = when (failure) {
                     is WorkshopUnavailable -> R.string.workshop_unavailable
                     is WorkshopChanged -> R.string.workshop_changed
-                    is IOException -> if (invalid == R.string.workshop_bad_file) invalid else R.string.workshop_offline
+                    is IOException -> if (invalid == R.string.workshop_bad_file || invalid == R.string.reference_unreadable)
+                        invalid else R.string.workshop_offline
                     else -> invalid
                 }
             } finally {
@@ -142,12 +205,12 @@ internal class PhotographyWorkflow(private val scope: CoroutineScope) {
     fun check(link: WorkshopLink) {
         if (!guzzzi || link.workshopPost == null) return
         post = null
-        read(R.string.workshop_unavailable, { PublicWorkshop.post(link) }) { post = it }
+        read(R.string.workshop_unavailable, { workshop.post(link) }) { post = it }
     }
 
     fun chooseRecipe(source: WorkshopPost) {
         if (!serein || !guzzzi || post !== source || source.recipe == null || pinned != null) return
-        read(R.string.workshop_changed, { PublicWorkshop.recipe(source) }) {
+        read(R.string.workshop_changed, { workshop.recipe(source) }) {
             pinned = SelectedRecipe(source.recipe, source, it)
         }
     }
@@ -178,6 +241,11 @@ internal fun Context.openWorkshopPage(destination: String): Boolean {
 }
 
 // Camera Import remains a separate strict intent. Only Serein may review the user-selected JSON.
+private fun recipeReviewIntent(uri: Uri) = Intent(Intent.ACTION_VIEW)
+    .setPackage(CameraImportAndroidIntentV1.OPEN_NEGATIVE_PACKAGE)
+    .setDataAndType(uri, "application/json")
+    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
 internal suspend fun Context.prepareRecipeReview(recipe: SelectedRecipe, lease: String): Intent =
     withContext(Dispatchers.IO) {
         require(UUID.fromString(lease).toString() == lease)
@@ -188,8 +256,5 @@ internal suspend fun Context.prepareRecipeReview(recipe: SelectedRecipe, lease: 
         val file = File(directory, "$lease.json")
         file.writeBytes(recipe.bytes)
         val uri = FileProvider.getUriForFile(this@prepareRecipeReview, "$packageName.camera_import", file)
-        Intent(Intent.ACTION_VIEW)
-            .setPackage(CameraImportAndroidIntentV1.OPEN_NEGATIVE_PACKAGE)
-            .setDataAndType(uri, "application/json")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        recipeReviewIntent(uri)
     }

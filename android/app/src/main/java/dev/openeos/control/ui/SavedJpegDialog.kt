@@ -299,7 +299,7 @@ private fun SavedJpegActions(
                 modifier = Modifier.weight(1f).padding(end = 6.dp).testTag("saved-jpegs-selection-count"),
             )
         }
-        if (LocalPhotography.current?.serein != false) Button(
+        if (LocalPhotography.current?.canImport != false) Button(
             onClick = onSend,
             enabled = canSend,
             contentPadding = PaddingValues(horizontal = 10.dp),

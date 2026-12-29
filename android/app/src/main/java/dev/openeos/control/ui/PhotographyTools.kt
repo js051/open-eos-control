@@ -38,6 +38,7 @@ internal val LocalPhotography = staticCompositionLocalOf<PhotographyWorkflow?> {
 internal fun RecipeAfterImport(summary: CameraImportReceiptSummary) {
     if (summary.imported + summary.duplicates == 0) return
     val flow = LocalPhotography.current ?: return
+    if (!flow.canReviewRecipe) return
     val recipe = flow.recipeFor(summary) ?: return
     var confirm by remember(recipe, summary) { mutableStateOf(false) }
     TextButton(onClick = { confirm = true }, modifier = Modifier.heightIn(min = 48.dp).testTag("try-recipe")) {
@@ -53,10 +54,14 @@ internal fun RecipeAfterImport(summary: CameraImportReceiptSummary) {
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     RecipeLabel(recipe.version)
+                    flow.importedFilename?.let { filename ->
+                        Text(stringResource(R.string.workshop_imported_filename, filename), maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
                     Text(stringResource(R.string.workshop_try_on_photo), color = AppSubtleText)
                 }
             },
-            confirmButton = { ReviewRecipeAction(flow, recipe) },
+            confirmButton = { ReviewRecipeAction(flow, recipe) { confirm = false } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } },
         )
     }
@@ -65,6 +70,8 @@ internal fun RecipeAfterImport(summary: CameraImportReceiptSummary) {
 @Composable
 internal fun PhotographyTools(
     workflow: PhotographyWorkflow,
+    state: CameraUiState,
+    actions: CameraActions,
     transferring: Boolean,
     onDismiss: () -> Unit,
 ) {
@@ -113,13 +120,16 @@ internal fun PhotographyTools(
                         }
                     } else {
                         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
+                            ReferenceSetup(workflow, state, actions, ::close)
+                            HorizontalDivider(color = AppBorder)
                             IntegrationSwitch(R.string.integrate_serein, workflow.serein, "serein-switch",
                                 enabled = !transferring, onToggle = workflow::enableSerein)
                             if (workflow.serein) {
                                 val pinned = workflow.pinned
+                                if (!workflow.canImport) Text(stringResource(R.string.serein_not_installed), color = AppSubtleText)
                                 if (pinned != null) {
                                     PinnedRecipe(workflow, pinned, ::open)
-                                } else {
+                                } else if (workflow.canReviewRecipe) {
                                     PhotographyAction(stringResource(R.string.workshop_choose_local),
                                         LucideR.drawable.lucide_ic_folder, enabled = !workflow.busy) {
                                         try {
@@ -128,6 +138,8 @@ internal fun PhotographyTools(
                                             workflow.error = R.string.workshop_bad_file
                                         }
                                     }
+                                } else if (workflow.canImport) {
+                                    Text(stringResource(R.string.workshop_receiver), color = AppSubtleText)
                                 }
                             }
                             HorizontalDivider(color = AppBorder)
@@ -226,8 +238,9 @@ private fun WorkshopSource(workflow: PhotographyWorkflow, open: (String) -> Unit
         val author = post.authorLink
         if (author == null) Text(post.author, color = AppSubtleText)
         else PhotographyAction(stringResource(R.string.workshop_author, post.author)) { open(author.original) }
+        AuthorizedReference(workflow, post)
         val recipe = post.recipe
-        if (recipe != null && workflow.serein) {
+        if (recipe != null && workflow.canReviewRecipe) {
             RecipeLabel(recipe)
             if (recipe.kind !in setOf("style", "jpeg-lut", "envelope")) {
                 Text(stringResource(R.string.workshop_version_unsupported), color = AppSubtleText)
@@ -264,11 +277,11 @@ private fun PinnedRecipe(flow: PhotographyWorkflow, recipe: SelectedRecipe, open
     if (flow.guzzzi && recipe.source != null) {
         PhotographyAction(stringResource(R.string.workshop_origin)) { open(recipe.source.link.discussion) }
     }
-    ReviewRecipeAction(flow, recipe)
+    if (flow.canReviewRecipe) ReviewRecipeAction(flow, recipe)
 }
 
 @Composable
-internal fun ReviewRecipeAction(flow: PhotographyWorkflow, recipe: SelectedRecipe) {
+internal fun ReviewRecipeAction(flow: PhotographyWorkflow, recipe: SelectedRecipe, onReturn: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var lease by rememberSaveable { mutableStateOf<String?>(null) }
@@ -276,6 +289,7 @@ internal fun ReviewRecipeAction(flow: PhotographyWorkflow, recipe: SelectedRecip
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         flow.finishRecipeReview(context, lease)
         lease = null
+        onReturn()
     }
     var failed by remember(recipe) { mutableStateOf(false) }
     PhotographyAction(stringResource(if (opening) R.string.workshop_recipe_busy else R.string.workshop_open_recipe),
