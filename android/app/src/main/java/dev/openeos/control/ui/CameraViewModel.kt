@@ -272,6 +272,7 @@ class CameraViewModel(
     private val deliveredJpegStore: DeliveredJpegStore = DeliveredJpegStore(),
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(CameraUiState())
+    internal val photography = PhotographyWorkflow(viewModelScope)
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
     // Local display preferences survive camera-session reset and settings dismissal.
     private val cubeLutImporter = CubeLutImporter(viewModelScope) { imported ->
@@ -583,6 +584,7 @@ class CameraViewModel(
         preferencesLoaded = true
         val preferences = context.applicationContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
         foregroundImportPreferences = preferences
+        photography.load(preferences)
         preferences.registerOnSharedPreferenceChangeListener(foregroundImportWarningListener)
         _uiState.update {
             it.copy(
@@ -3302,6 +3304,7 @@ class CameraViewModel(
     internal fun retryCameraImportCleanup() { handoffOwner.retryCleanup() }
 
     internal fun sendSavedJpegs(context: Context, expectedSelection: Set<DeliveredJpegId>) {
+        if (!photography.serein) return
         val profile = SereinImportIntents.profile(context, cameraImportTargetPackage)
         val selected = try {
             deliveredJpegStore.snapshot(expectedSelection)
@@ -3330,7 +3333,7 @@ class CameraViewModel(
     }
 
     private fun submitImport(context: Context, plan: CameraImportPlan) {
-        if (handoffOwner.state.value.busy) return
+        if (!photography.serein || handoffOwner.state.value.busy) return
         val profile = SereinImportIntents.profile(context, cameraImportTargetPackage)
         if (plan.generation == null) {
             val ids = plan.current.mapTo(linkedSetOf()) { requireNotNull(it.savedId) }
@@ -3372,6 +3375,7 @@ class CameraViewModel(
     }
 
     fun openInSerein(context: Context, items: List<CameraMediaItem>) {
+        if (!photography.serein) return
         val generation = cameraSessionGeneration
         if (handoffOwner.state.value.busy || importReview.state.value != null) return
         _uiState.update { it.copy(cameraImportSourceId = items.singleOrNull()?.id, lastCameraImportReceiptSummary = null) }
@@ -3459,7 +3463,8 @@ class CameraViewModel(
         job?.invokeOnCompletion { if (mediaDownloadJob === job) mediaDownloadJob = null }
     }
 
-    internal fun claimSereinLaunch(token: Long): CameraImportHandoffSession? = handoffOwner.claimLaunch(token)?.session
+    internal fun claimSereinLaunch(token: Long): CameraImportHandoffSession? =
+        handoffOwner.claimLaunch(token)?.session?.also { photography.sending(token) }
 
     internal fun handleSereinResult(context: Context, token: Long, resultCode: Int, data: Intent?) {
         val lease = handoffOwner.claimResult(token) ?: return
@@ -3504,6 +3509,7 @@ class CameraViewModel(
     private fun publishCameraHandoffOutcome(context: Context, lease: CameraImportHandoffLease<CameraImportHandoffSession>,
         outcome: CameraImportHandoffOutcome,
     ) {
+        photography.result(lease.token, outcome.summary)
         if (lease.origin != CameraImportHandoffOrigin.CAMERA || lease.cameraGeneration != cameraSessionGeneration) return
         val error = when (outcome.issue) {
             CameraImportHandoffIssue.LAUNCH_FAILED -> context.getString(R.string.serein_launch_failed)

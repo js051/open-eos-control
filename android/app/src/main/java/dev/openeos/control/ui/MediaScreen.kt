@@ -80,6 +80,7 @@ private class MediaScreenSessionKey(private val info: CameraInfo?, private val g
 
 @Composable
 private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActions, currentOwner: () -> MediaMetadataOwner) {
+    val sereinEnabled = LocalPhotography.current?.serein != false
     val actionGate = MediaScreenActionGate(MediaMetadataOwner(state.info, state.mediaSessionGeneration), currentOwner)
     // Check the originating screen before the ViewModel/picker can capture the current camera.
     // This also prevents old viewer dismissals and thumbnail disposal from cancelling new work.
@@ -224,7 +225,7 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
                 download(listOf(item))
             },
             actionsEnabled = viewerActionsEnabled,
-            onOpenInSerein = if (!state.previewMode && item.isPhoto && state.supports(CameraFeature.MEDIA_DOWNLOAD)) {
+            onOpenInSerein = if (sereinEnabled && !state.previewMode && item.isPhoto && state.supports(CameraFeature.MEDIA_DOWNLOAD)) {
                 { actions.openInSerein(listOf(item)) }
             } else null,
             importFeedback = if (feedbackForPhoto && (state.cameraImportPreparing || importError != null || importSummary != null)) {
@@ -315,7 +316,7 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
                 ratingSupported = state.supports(CameraFeature.MEDIA_RATING) && item.ratingWritable != false,
                 rotationSupported = state.supports(CameraFeature.MEDIA_ROTATE) && item.rotationWritable != false,
                 downloadSupported = !state.previewMode && state.supports(CameraFeature.MEDIA_DOWNLOAD),
-                sereinSupported = item.isPhoto && !state.previewMode && state.supports(CameraFeature.MEDIA_DOWNLOAD),
+                sereinSupported = sereinEnabled && item.isPhoto && !state.previewMode && state.supports(CameraFeature.MEDIA_DOWNLOAD),
                 deleteSupported = !state.previewMode && state.supports(CameraFeature.MEDIA_DELETE),
                 onDismiss = { activeMetadataItemId = null },
                 onProtect = { if (canDispatchSingle()) actions.setMediaProtection(item, it) },
@@ -361,7 +362,7 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
                     allDisplayedSelected = allDisplayedSelected,
                     busy = state.isBusy(CameraOperation.MEDIA),
                     downloadSupported = unloadedSelectedCount == 0 && !state.previewMode && state.supports(CameraFeature.MEDIA_DOWNLOAD),
-                    sereinSupported = unloadedSelectedCount == 0 && !state.previewMode && state.supports(CameraFeature.MEDIA_DOWNLOAD),
+                    sereinSupported = sereinEnabled && unloadedSelectedCount == 0 && !state.previewMode && state.supports(CameraFeature.MEDIA_DOWNLOAD),
                     metadataSupported =
                     state.supports(CameraFeature.MEDIA_DOWNLOAD) ||
                         state.supports(CameraFeature.MEDIA_PROTECT) ||
@@ -823,6 +824,7 @@ private fun ImportSummaryText(summary: CameraImportReceiptSummary, modifier: Mod
         color = if (summary.failed == 0 && summary.cancelled == 0) AppSuccess else AppWarning,
         modifier = modifier,
     )
+    RecipeAfterImport(summary)
 }
 
 @Composable

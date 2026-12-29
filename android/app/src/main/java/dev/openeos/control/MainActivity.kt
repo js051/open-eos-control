@@ -1,5 +1,6 @@
 package dev.openeos.control
 
+import android.content.Intent
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Bundle
@@ -19,6 +20,7 @@ import dev.openeos.control.ui.isSystemAutoRotationSettingEnabled
 import dev.openeos.control.ui.nearestEquivalentCameraRotation
 
 class MainActivity : AppCompatActivity() {
+    private val incomingWorkshop = mutableStateOf<String?>(null)
     private val controlRotationDegrees = mutableFloatStateOf(0f)
     private val animateControlRotation = mutableStateOf(true)
     private val systemAutoRotationEnabled = mutableStateOf(false)
@@ -30,6 +32,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) acceptWorkshopLink(intent)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         applySystemAutoRotationSetting(isSystemAutoRotationEnabled(), updateListener = false)
         orientationListener = object : OrientationEventListener(this) {
@@ -51,8 +54,21 @@ class MainActivity : AppCompatActivity() {
                 controlRotationDegrees = controlRotationDegrees.floatValue,
                 animateControlRotation = animateControlRotation.value,
                 systemAutoRotationEnabled = systemAutoRotationEnabled.value,
+                incomingWorkshop = incomingWorkshop.value,
+                onWorkshopHandled = { incomingWorkshop.value = null },
             )
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        acceptWorkshopLink(intent)
+    }
+
+    private fun acceptWorkshopLink(source: Intent) {
+        if (source.action != WorkshopShareActivity.SHARED_WORK) return
+        val value = runCatching { source.getStringExtra(Intent.EXTRA_TEXT) }.getOrNull() ?: return
+        incomingWorkshop.value = dev.openeos.control.data.WorkshopLink.parse(value)?.discussion
     }
 
     override fun onStart() {
