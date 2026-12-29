@@ -2889,32 +2889,26 @@ class CameraViewModel(
         }
     }
 
-    private fun trackMediaSaveJob(
+    private fun finishMediaSave(
         request: MediaSaveRequest,
-        job: Job?,
-        admittedDocumentOwner: CameraMediaItem? = null,
-        admittedDocumentOutput: MediaOutputFinalization? = null,
+        job: Job,
+        cause: Throwable?,
+        admittedOutput: MediaOutputFinalization?,
     ) {
-        mediaDownloadJob = job
-        job?.invokeOnCompletion { cause ->
-            // Includes cancellation while joining an earlier listing, before the transfer block runs.
-            if (cause is CancellationException) {
-                // Only the picker-created single output predates the transfer body. A batch
-                // marks its active output in that body; queued items never owned a document.
-                if (admittedDocumentOwner != null && admittedDocumentOutput?.cleanupUnconfirmed == true) {
-                    publishMediaSave(request, admittedDocumentOwner, MediaSaveFeedback.IncompleteFile(true))
-                }
-                finishPendingMediaSave(request, MediaSaveFeedback.Cancelled)
-            }
-            updateMediaSave(request, allowRetired = true) {
-                it.copy(mediaBatchProgress = null, activeMediaDownloadName = null, mediaDownloadProgress = null)
-            }
-            // Keep terminal feedback, but retire the writer before another workflow can start.
-            if (mediaSaveRequest === request) mediaSaveRequest = null
-            if (continuationSaveRequest === request) continuationSaveRequest = null
-            if (retiredContinuationRequest === request) retiredContinuationRequest = null
-            if (mediaDownloadJob === job) mediaDownloadJob = null
+        if (cause is CancellationException) {
+            // Only a single picker-created file predates the transfer. A batch reports any
+            // unconfirmed cleanup per item, so only its remaining pending rows are cancelled.
+            val feedback = if (admittedOutput?.cleanupUnconfirmed == true) MediaSaveFeedback.IncompleteFile(true)
+                else MediaSaveFeedback.Cancelled
+            finishPendingMediaSave(request, feedback)
         }
+        updateMediaSave(request, allowRetired = true) {
+            it.copy(mediaBatchProgress = null, activeMediaDownloadName = null, mediaDownloadProgress = null)
+        }
+        if (mediaSaveRequest === request) mediaSaveRequest = null
+        if (continuationSaveRequest === request) continuationSaveRequest = null
+        if (retiredContinuationRequest === request) retiredContinuationRequest = null
+        if (mediaDownloadJob === job) mediaDownloadJob = null
     }
 
     fun enableForegroundJpegImport(context: Context) {
@@ -3166,8 +3160,8 @@ class CameraViewModel(
                 finishPendingMediaSave(request, if (it.hasUnconfirmedMediaCleanup()) MediaSaveFeedback.IncompleteFile(false)
                     else MediaSaveFeedback.Failed(formatException(it)))
             },
+            mediaSave = request,
             admittedMediaDownload = download,
-            onRegistered = { trackMediaSaveJob(request, it, admittedDocumentOwner = item, admittedDocumentOutput = output) },
         ) {
             publishMediaSaveProgress(request, item, CameraMediaTransferProgress(0L, item.sizeBytes))
             withContext(Dispatchers.IO) {
@@ -3217,8 +3211,9 @@ class CameraViewModel(
         val location = if (destinationTree == null) cameraGalleryPath(state.info.model)
             else context.getString(R.string.media_save_selected_folder)
         val historyDestination = if (destinationTree == null) DownloadHistoryDestination.GALLERY else DownloadHistoryDestination.FOLDER
-        val job = launchCameraOperation(
+        launchCameraOperation(
             CameraOperation.MEDIA,
+            mediaSave = request,
             onError = { finishPendingMediaSave(request, if (it is MediaWorklistAdmissionException)
                 MediaSaveFeedback.NotStarted else MediaSaveFeedback.Failed(formatException(it))) },
         ) {
@@ -3302,7 +3297,6 @@ class CameraViewModel(
                 planned.release()
             }
         }
-        trackMediaSaveJob(request, job)
     }
 
     private fun recordPublishedPhoto(generation: Long, camera: CameraInfo, item: CameraMediaItem, evidence: PublishedGalleryOriginal) {
@@ -3995,6 +3989,7 @@ class CameraViewModel(
         afterFinally: () -> Unit = {},
         cancelMediaReads: Boolean = true,
         connectionAttempt: ConnectionAttemptTarget? = null,
+        mediaSave: MediaSaveRequest? = null,
         admittedMediaDownload: AdmittedMediaDownload? = null,
         onRegistered: (Job) -> Unit = {},
         block: suspend () -> Unit,
@@ -4039,6 +4034,19 @@ class CameraViewModel(
                 error = null,
                 errorOperation = null,
             )
+        }
+        fun releaseOperation() {
+            publishConnectionRetirementWarning()
+            if (generation == cameraSessionGeneration &&
+                (operation != CameraOperation.FOCUS || _uiState.value.info === connection)) {
+                cameraStateRevision += 1
+                _uiState.update {
+                    if (operation == CameraOperation.FOCUS && it.autofocusHoldState == AutofocusHoldState.RELEASE_FAILED) it
+                    else it.copy(pendingOperations = it.pendingOperations - operation)
+                }
+                afterFinally()
+                if (operation in LIVE_VIEW_INTERLOCK_OPERATIONS && operation != CameraOperation.MAINTENANCE) queueLiveViewReconciliation()
+            }
         }
         val execute: suspend () -> Unit = operation@{
             try {
@@ -4090,23 +4098,23 @@ class CameraViewModel(
                     )
                 }
             } finally {
-                publishConnectionRetirementWarning()
-                if (generation == cameraSessionGeneration &&
-                    (operation != CameraOperation.FOCUS || _uiState.value.info === connection)) {
-                    cameraStateRevision += 1
-                    _uiState.update {
-                        if (operation == CameraOperation.FOCUS && it.autofocusHoldState == AutofocusHoldState.RELEASE_FAILED) it
-                        else it.copy(pendingOperations = it.pendingOperations - operation)
-                    }
-                    afterFinally()
-                    if (operation in LIVE_VIEW_INTERLOCK_OPERATIONS && operation != CameraOperation.MAINTENANCE) queueLiveViewReconciliation()
-                }
+                if (mediaSave == null) releaseOperation()
             }
         }
         val register: (Job) -> Unit = { job ->
             cameraOperationJobs[operation] = job
-            job.invokeOnCompletion {
+            if (mediaSave != null) mediaDownloadJob = job
+            job.invokeOnCompletion { cause ->
                 if (cameraOperationJobs[operation] === job) cameraOperationJobs.remove(operation)
+                if (mediaSave != null) {
+                    // Idle must follow file cleanup and terminal feedback, even when cancelled
+                    // before the first transfer or while joining an earlier listing.
+                    try {
+                        finishMediaSave(mediaSave, job, cause, admittedMediaDownload?.output)
+                    } finally {
+                        releaseOperation()
+                    }
+                }
             }
             onRegistered(job)
         }
