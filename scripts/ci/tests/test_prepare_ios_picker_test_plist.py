@@ -87,12 +87,16 @@ class PickerPlistTests(unittest.TestCase):
         app = project.split('  OpenEOSControlTests:', 1)[0]
         self.assertIn('      - path: App\n        excludes:\n          - Info.plist', app)
         self.assertEqual(project.count('INFOPLIST_FILE: $(OEC_APP_INFOPLIST_FILE)'), 1)
-        workflow = (root / '.github/workflows/apple-dev.yml').read_text()
-        ordinary, testing = workflow.split('- name: Test iOS app and UI', 1)
-        self.assertNotIn('OEC_APP_INFOPLIST_FILE=', ordinary)
-        self.assertIn('-derivedDataPath .derived-data-ui', testing)
-        self.assertIn('"OEC_APP_INFOPLIST_FILE=$RUNNER_TEMP/eos-ui-test.plist"', testing)
-        self.assertIn('- name: Verify isolated picker test configuration\n        if: always()', testing)
+        for filename in ('apple-dev.yml', 'android.yml'):
+            with self.subTest(workflow=filename):
+                workflow = (root / '.github/workflows' / filename).read_text(encoding='utf-8')
+                ordinary, testing = workflow.split('- name: Test iOS app and UI', 1)
+                self.assertNotIn('OEC_APP_INFOPLIST_FILE=', ordinary)
+                self.assertIn('prepare_ios_picker_test_plist.py prepare', testing)
+                self.assertIn('-derivedDataPath .derived-data-ui', testing)
+                self.assertIn('"OEC_APP_INFOPLIST_FILE=$RUNNER_TEMP/eos-ui-test.plist"', testing)
+                self.assertIn('- name: Verify isolated picker test configuration\n        if: always()', testing)
+                self.assertIn('prepare_ios_picker_test_plist.py verify', testing)
         source = plistlib.loads((root / 'ios/OpenEOSControl/App/Info.plist').read_bytes())
         for key in mod.KEYS:
             self.assertNotIn(key, source)
