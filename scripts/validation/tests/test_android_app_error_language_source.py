@@ -82,7 +82,8 @@ class AndroidAppErrorLanguageSourceTests(unittest.TestCase):
 
     def test_per_item_failed_feedback_resolves_the_exact_token_before_localized_wrapper(self):
         source = (UI / "MediaGalleryComponents.kt").read_text()
-        body = source.split("private fun MediaSaveFeedbackPanel(", 1)[1].split("@Composable", 1)[0]
+        # A slot parameter can also contain @Composable; stop at the top-level closing brace.
+        body = source.split("private fun MediaSaveFeedbackPanel(", 1)[1].split("\n}", 1)[0]
         self.assertIn("is MediaSaveFeedback.Failed -> stringResource(R.string.media_save_failed,", body)
         self.assertIn("cameraAppErrorResource(feedback.message)?.let { stringResource(it) } ?: feedback.message", body)
         self.assertIn("onClick = onRetry, enabled = retryEnabled", body)
