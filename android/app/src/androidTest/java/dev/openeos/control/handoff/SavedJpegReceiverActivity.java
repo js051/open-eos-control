@@ -54,6 +54,7 @@ public final class SavedJpegReceiverActivity extends Activity {
     public static final String HOLD_RESULT = "hold-result";
     public static final String BLOCK_RECEIPT = "block-receipt";
     public static final String VALID = "valid";
+    public static final String REVERSED_PARTIAL = "reversed-partial";
     public static final String CANCEL = "cancel";
     public static final String MISSING_RECEIPT = "missing-receipt";
     public static final String WRONG_SESSION = "wrong-session";
@@ -319,6 +320,13 @@ public final class SavedJpegReceiverActivity extends Activity {
                 receipts.put(receipt(descriptor, receiptSession, i,
                         WRONG_HASH.equals(mode) ? new String(wrongDigest) : digest));
             }
+        }
+        if (REVERSED_PARTIAL.equals(mode) && items.length() == 2) {
+            JSONObject failed = receipts.getJSONObject(1).put("outcome", "FAILED")
+                    .put("asset_id", JSONObject.NULL).put("blob_sha256", JSONObject.NULL)
+                    .put("byte_length", JSONObject.NULL).put("capture_group_id", JSONObject.NULL)
+                    .put("preserved_representation_ids", new JSONArray()).put("safe_error_code", "STORAGE_FULL");
+            receipts = new JSONArray().put(failed).put(receipts.getJSONObject(0));
         }
         report.put("session_id", session).put("original_count", items.length())
                 .put("write_denials", deniedWrites).put("original_hashes", hashes)

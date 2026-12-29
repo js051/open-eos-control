@@ -65,7 +65,7 @@ internal class CameraMediaGalleryStore(
     },
 ) {
     /**
-     * [onPublished] is JPEG-only, synchronous, and restricted to bounded in-memory bookkeeping.
+     * [onPublished] is JPEG-only by default, synchronous and restricted to bounded in-memory bookkeeping.
      * It executes after ownership is protected, before [onFinalized], even if IO return is cancelled.
      * Its failure is reported separately and must never change the Gallery transfer outcome.
      */
@@ -77,6 +77,7 @@ internal class CameraMediaGalleryStore(
         onPublished: ((PublishedGalleryOriginal) -> Unit)? = null,
         onPublicationObserverFailure: () -> Unit = {},
         requireAutomaticJpeg: Boolean = false,
+        observeAllPhotos: Boolean = false,
         download: suspend (OutputStream) -> CameraMediaDownloadResult,
     ): Uri {
         var created: Uri? = null
@@ -96,7 +97,7 @@ internal class CameraMediaGalleryStore(
             withContext(Dispatchers.IO) {
                 savePending(
                     cameraModel, item, { created = it }, finalization, onFinalized,
-                    onPublished, onPublicationObserverFailure, requireAutomaticJpeg, download,
+                    onPublished, onPublicationObserverFailure, requireAutomaticJpeg, observeAllPhotos, download,
                 )
             }
         }
@@ -111,6 +112,7 @@ internal class CameraMediaGalleryStore(
         onPublished: ((PublishedGalleryOriginal) -> Unit)?,
         onPublicationObserverFailure: () -> Unit,
         requireAutomaticJpeg: Boolean,
+        observeAllPhotos: Boolean,
         download: suspend (OutputStream) -> CameraMediaDownloadResult,
     ): Uri {
         val mimeType = requireNotNull(galleryMimeType(item)) { "Choose a folder for this file format." }
@@ -133,8 +135,8 @@ internal class CameraMediaGalleryStore(
         val destination = resolver.insert(collection, values)
             ?: throw CameraAppException(CameraAppError.GALLERY_CREATE_FAILED)
         onCreated(destination)
-        // Manual saves without an observer and unrelated RAW/video keep their streaming cost.
-        val digest = if (mimeType == "image/jpeg" && (onPublished != null || requireAutomaticJpeg)) MessageDigest.getInstance("SHA-256") else null
+        val observed = onPublished != null && (mimeType == "image/jpeg" || (observeAllPhotos && item.isPhotoMedia))
+        val digest = if (observed || requireAutomaticJpeg) MessageDigest.getInstance("SHA-256") else null
         val raw = openOutput(destination)
             ?: throw CameraAppException(CameraAppError.GALLERY_OUTPUT_UNAVAILABLE)
         val counted = CountingMediaOutput(BufferedOutputStream(raw), digest,
@@ -193,6 +195,29 @@ internal class CameraMediaGalleryStore(
             }
         }
         return destination
+    }
+}
+
+/** As for Gallery, issue evidence only after a successful close and whole-original length checks. */
+internal suspend fun writeCameraDocument(
+    raw: OutputStream,
+    destination: Uri,
+    item: CameraMediaItem,
+    download: suspend (OutputStream) -> CameraMediaDownloadResult,
+): PublishedGalleryOriginal? {
+    val digest = if (item.isPhotoMedia) MessageDigest.getInstance("SHA-256") else null
+    val counted = CountingMediaOutput(BufferedOutputStream(raw), digest)
+    val result = counted.use { download(it) }
+    if (counted.bytes <= 0 || result.bytesTransferred != counted.bytes ||
+        result.item.id != item.id || result.item.name != item.name
+    ) throw CameraAppException(CameraAppError.DOWNLOAD_INCOMPLETE)
+    if (listOfNotNull(item.sizeBytes, result.item.sizeBytes).any { it != counted.bytes }) {
+        throw CameraAppException(CameraAppError.DOWNLOAD_LENGTH_MISMATCH)
+    }
+    return digest?.let {
+        PublishedGalleryOriginal(destination, counted.bytes,
+            it.digest().joinToString("") { byte -> (byte.toInt() and 0xff).toString(16).padStart(2, '0') },
+            galleryMimeType(item) ?: "application/octet-stream")
     }
 }
 

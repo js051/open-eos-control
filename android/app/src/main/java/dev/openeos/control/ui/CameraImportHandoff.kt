@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -64,6 +65,7 @@ data class CameraImportReceiptSummary(
     val duplicates: Int,
     val failed: Int,
     val cancelled: Int,
+    val failedPositions: Set<Int> = emptySet(),
 ) {
     val completed: Int
         get() = imported + duplicates
@@ -71,7 +73,17 @@ data class CameraImportReceiptSummary(
 
 internal object SereinImportIntents {
     fun isAvailable(context: Context, targetPackage: String = CameraImportAndroidIntentV1.OPEN_NEGATIVE_PACKAGE): Boolean =
-        availabilityProbe(targetPackage).resolveActivity(context.packageManager) != null
+        profile(context, targetPackage) != null
+
+    fun profile(context: Context, targetPackage: String): ImportReceiverProfile? {
+        val receiver = context.packageManager.resolveActivity(
+            availabilityProbe(targetPackage), PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_META_DATA,
+        )?.activityInfo ?: return null
+        if (!receiver.exported || !receiver.enabled || receiver.packageName != targetPackage) return null
+        val metadata = receiver.metaData
+        if (metadata?.containsKey(IMPORT_PROFILE_KEY) != true) return parseImportProfile(null)
+        return parseImportProfile(metadata.getString(IMPORT_PROFILE_KEY) ?: return null)
+    }
 
     internal fun availabilityProbe(
         targetPackage: String = CameraImportAndroidIntentV1.OPEN_NEGATIVE_PACKAGE,
@@ -142,6 +154,21 @@ internal class CameraImportHandoffStorage(
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
+    private fun verifyPublished(uri: Uri) {
+        require(uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY && ContentUris.parseId(uri) > 0) {
+            "The saved photo has no valid Gallery handle."
+        }
+        // Query only the exact row this app published; never enumerate Gallery or trust a stale
+        // index size in place of the byte/hash checks on the streamed original.
+        context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null, null)?.use { cursor ->
+            val pending = cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+            check(cursor.count == 1 && cursor.moveToFirst() && pending >= 0 && cursor.getInt(pending) == 0) {
+                "The saved photo is no longer a published Gallery original."
+            }
+        } ?: error("Android could not confirm the saved Gallery original.")
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
     private suspend fun stagePublishedJpeg(
         directory: File,
         sessionId: String,
@@ -150,42 +177,53 @@ internal class CameraImportHandoffStorage(
         onProgress: (CameraMediaTransferProgress) -> Unit,
     ): StagedItem {
         val uri = original.uri
-        require(uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY && ContentUris.parseId(uri) > 0) {
-            "The saved JPEG has no valid Gallery handle."
+        verifyPublished(uri)
+        val cameraId = sourceCameraId(original.camera)
+        val staged = stageLocal(
+            directory, sessionId, "media-${original.id.value}", "jpg", original.item, original.camera,
+            cameraId, providerVersion, uri, original.evidence, onProgress,
+        )
+        val descriptor = staged.handoffItem.descriptor
+        require(descriptor.mediaKind == CameraImportMediaKind.JPEG && descriptor.mimeType == "image/jpeg") {
+            "Only published JPEG originals can use this handoff."
         }
-        // Query only the exact row this app published; never enumerate Gallery or trust a stale
-        // index size in place of the byte/hash checks on the streamed original.
-        context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null, null)?.use { cursor ->
-            val pending = cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
-            check(cursor.count == 1 && cursor.moveToFirst() && pending >= 0 && cursor.getInt(pending) == 0) {
-                "The saved JPEG is no longer a published Gallery original."
-            }
-        } ?: error("Android could not confirm the saved Gallery original.")
-        val mediaId = "media-${original.id.value}"
-        val temporary = File(directory, "$mediaId.jpg.partial")
-        val destination = File(directory, "$mediaId.jpg")
+        return staged
+    }
+
+    private suspend fun stageLocal(
+        directory: File,
+        sessionId: String,
+        mediaId: String,
+        extension: String,
+        item: CameraMediaItem,
+        camera: CameraInfo,
+        cameraId: String,
+        providerVersion: String,
+        uri: Uri,
+        evidence: CameraImportOriginalEvidence,
+        onProgress: (CameraMediaTransferProgress) -> Unit,
+    ): StagedItem {
+        require(uri.scheme == "content")
+        val temporary = File(directory, "$mediaId.$extension.partial")
+        val destination = File(directory, "$mediaId.$extension")
         currentCoroutineContext().ensureActive()
         context.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(temporary).use { raw ->
                 val output = BufferedOutputStream(raw)
-                copyPublishedJpegOriginal(input, output, original.evidence, onProgress)
+                copyPublishedJpegOriginal(input, output, evidence, onProgress)
                 output.flush()
                 raw.fd.sync()
             }
-        } ?: error("Android could not open the saved Gallery original.")
+        } ?: error("Android could not open the saved original.")
         currentCoroutineContext().ensureActive()
-        check(temporary.renameTo(destination)) { "Android could not commit the staged JPEG." }
-        val cameraId = sourceCameraId(original.camera)
-        val descriptor = original.item.toImportDescriptor(
-            sessionId = sessionId, mediaId = mediaId, camera = original.camera,
-            opaqueCameraId = cameraId, opaqueStorageId = original.item.opaqueStorageId(cameraId),
-            providerVersion = providerVersion, byteLength = original.evidence.byteLength,
+        check(temporary.renameTo(destination)) { "Android could not commit the staged original." }
+        val descriptor = item.toImportDescriptor(
+            sessionId = sessionId, mediaId = mediaId, camera = camera,
+            opaqueCameraId = cameraId, opaqueStorageId = item.opaqueStorageId(cameraId),
+            providerVersion = providerVersion, byteLength = evidence.byteLength,
             checksum = CameraImportSourceChecksumV1(CameraImportChecksumAlgorithm.SHA_256,
-                original.evidence.sha256, CameraImportChecksumScope.FULL_ORIGINAL),
+                evidence.sha256, CameraImportChecksumScope.FULL_ORIGINAL),
         )
-        require(descriptor.mediaKind == CameraImportMediaKind.JPEG && descriptor.mimeType == "image/jpeg") {
-            "Only published JPEG originals can use this handoff."
-        }
         val stagedUri = contentUri(destination)
         return StagedItem(CameraImportAndroidHandoffItemV1(descriptor,
             listOf(CameraImportPlatformRepresentationV1(CameraImportRepresentation.ORIGINAL, stagedUri.toString()))), stagedUri)
@@ -198,6 +236,7 @@ internal class CameraImportHandoffStorage(
         onItem: (index: Int, total: Int, name: String) -> Unit,
         onProgress: (CameraMediaTransferProgress) -> Unit,
         reservation: CameraImportStagingReservation = reserveLocalSession(),
+        savedOriginals: Map<String, SavedCameraOriginal> = emptyMap(),
         download: suspend (
             item: CameraMediaItem,
             destination: OutputStream,
@@ -216,8 +255,8 @@ internal class CameraImportHandoffStorage(
                     "Camera Import supports at most $CAMERA_IMPORT_MAX_BATCH_ITEMS items per handoff."
                 }
                 currentCoroutineContext().ensureActive()
-                cleanupExpiredSessions(excludedSessionIds = setOf(sessionId))
-                var remainingBytes = cameraImportBytes(selected.map { it.sizeBytes })
+                val sizes = selected.map { savedOriginals[it.id]?.publication?.byteLength ?: it.sizeBytes }
+                var remainingBytes = cameraImportBytes(sizes)
                 requireCameraImportSpace(remainingBytes, context.cacheDir.usableSpace, context.cacheDir.canWrite())
                 check(sessionDirectory.mkdirs()) { "Android could not create a Camera Import staging directory." }
                 created = true
@@ -225,7 +264,7 @@ internal class CameraImportHandoffStorage(
                 val staged = selected.mapIndexed { index, item ->
                     currentCoroutineContext().ensureActive()
                     requireCameraImportSpace(remainingBytes, context.cacheDir.usableSpace, context.cacheDir.canWrite())
-                    remainingBytes -= item.sizeBytes ?: 1L
+                    remainingBytes -= sizes[index] ?: 1L
                     onItem(index, selected.size, item.name)
                     stageItem(
                         sessionDirectory = sessionDirectory,
@@ -233,6 +272,7 @@ internal class CameraImportHandoffStorage(
                         item = item,
                         camera = camera,
                         cameraId = cameraId,
+                        saved = savedOriginals[item.id],
                         reservedForOthers = remainingBytes,
                         providerVersion = providerVersion,
                         onProgress = onProgress,
@@ -279,6 +319,7 @@ internal class CameraImportHandoffStorage(
         item: CameraMediaItem,
         camera: CameraInfo,
         cameraId: String,
+        saved: SavedCameraOriginal?,
         reservedForOthers: Long,
         providerVersion: String,
         onProgress: (CameraMediaTransferProgress) -> Unit,
@@ -292,6 +333,22 @@ internal class CameraImportHandoffStorage(
             .filter(Char::isLetterOrDigit)
             .lowercase()
             .take(12)
+        if (saved != null) {
+            check(saved.matches(item)) { "The selected original changed." }
+            try {
+                if (saved.gallery) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) verifyPublished(saved.uri)
+                    else throw SavedJpegSourceChangedException()
+                }
+                return stageLocal(sessionDirectory, sessionId, mediaId, safeExtension, item, camera, cameraId,
+                    providerVersion, saved.uri, saved.evidence, onProgress)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Never silently switch to the camera when a previously saved original changed.
+                throw SavedJpegSourceChangedException()
+            }
+        }
         val stagedName = if (safeExtension.isEmpty()) mediaId else "$mediaId.$safeExtension"
         val destination = File(sessionDirectory, stagedName)
         val temporary = File(sessionDirectory, "$stagedName.partial")
@@ -309,10 +366,11 @@ internal class CameraImportHandoffStorage(
                 completed
             }
         }
-        check(result.bytesTransferred > 0 && result.bytesTransferred == temporary.length()) {
+        check(result.item.id == item.id && result.item.name == item.name &&
+            result.bytesTransferred > 0 && result.bytesTransferred == temporary.length()) {
             "Camera transfer length did not match the staged file for ${item.name}."
         }
-        item.sizeBytes?.let { expected ->
+        listOfNotNull(item.sizeBytes, result.item.sizeBytes).forEach { expected ->
             check(expected == temporary.length()) { "Camera changed the reported size of ${item.name}." }
         }
         check(temporary.renameTo(destination)) { "Android could not commit the staged copy of ${item.name}." }
@@ -472,11 +530,13 @@ internal fun readCameraImportReceiptBatch(
             }
         }
     }
+    val failedIds = batch.receipts.filter { it.outcome == CameraImportOutcome.FAILED }.mapTo(hashSetOf()) { it.mediaId }
     return CameraImportReceiptSummary(
         imported = batch.receipts.count { it.outcome == CameraImportOutcome.IMPORTED },
         duplicates = batch.receipts.count { it.outcome == CameraImportOutcome.DUPLICATE },
-        failed = batch.receipts.count { it.outcome == CameraImportOutcome.FAILED },
+        failed = failedIds.size,
         cancelled = batch.receipts.count { it.outcome == CameraImportOutcome.CANCELLED },
+        failedPositions = expectedSession.mediaIds.withIndex().filter { it.value in failedIds }.mapTo(linkedSetOf()) { it.index },
     )
 }
 

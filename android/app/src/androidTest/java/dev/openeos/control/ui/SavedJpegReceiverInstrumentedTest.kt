@@ -24,6 +24,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -323,6 +324,52 @@ class SavedJpegReceiverInstrumentedTest {
         assertEquals(before, cameraReadSnapshot())
         assertEquals(listOf("/ccapi/media/$newId"), camera.originalReads.toList())
         assertSingleGalleryHistoryReceipt(planned = false)
+    }
+
+    @Test fun reversedPartialReceiptOffersOnlyTheFailedSavedOriginal() {
+        publishDefaultOriginals()
+        beginSendThroughSavedList(SavedJpegReceiverActivity.REVERSED_PARTIAL)
+        awaitHandoffResult()
+        compose.waitUntil(TIMEOUT) { model.importReview.state.value?.isRetry == true }
+        val retry = requireNotNull(model.importReview.state.value)
+        assertEquals(2, retry.receiver.batchLimit)
+        assertEquals(originals.first().id, retry.current.single().savedId)
+        compose.onNodeWithTag("import-review-confirm").performClick()
+        compose.waitUntil(TIMEOUT) {
+            model.savedJpegState.value.outcome?.summary?.imported == 1 &&
+                model.savedJpegState.value.outcome?.summary?.failed == 0 && !model.cameraImportHandoffState.value.busy
+        }
+        val report = control(SavedJpegReceiverActivity.INSPECT)
+        assertEquals(1, report.getInt("original_count"))
+        assertEquals(sha256(originals.first().bytes), report.getJSONArray("original_hashes").getString(0))
+        assertOriginalsAndUnrelatedCacheUnchanged()
+        assertNoCameraReads()
+    }
+
+    @Test fun cameraSelectionUsesExplicitlyChosenSavedBytesInsteadOfDownloadingAgain() {
+        connectAndOpenGallery()
+        val item = model.uiState.value.mediaItems.first()
+        pendingVmOutputNames += item.name
+        compose.runOnIdle { model.downloadMediaBatch(context, listOf(item)) }
+        compose.waitUntil(IMPORT_TIMEOUT) {
+            !model.uiState.value.isBusy(CameraOperation.MEDIA) &&
+                model.uiState.value.mediaSaveFeedback[item.id] is MediaSaveFeedback.Saved
+        }
+        captureVmPublishedOriginal(item.id)
+        val before = camera.originalReads.toList()
+        compose.runOnIdle { model.openMediaPreview(item) }
+        compose.waitUntil(TIMEOUT) { model.uiState.value.mediaPreviewItem?.id == item.id && !model.uiState.value.mediaPreviewLoading }
+        compose.onNodeWithContentDescription(context.getString(dev.openeos.control.R.string.open_media_in_serein, item.name))
+            .performClick()
+        compose.onNodeWithTag("import-review-local").assertIsDisplayed()
+        compose.onNodeWithTag("import-review-confirm").performClick()
+        assertReceiptReadByTarget(awaitHandoffResult())
+        assertEquals(CameraImportReceiptSummary(1, 0, 0, 0), model.uiState.value.lastCameraImportReceiptSummary)
+        assertEquals(1, before.size)
+        assertEquals(before, camera.originalReads.toList())
+        assertEquals(UiMode.MEDIA, model.uiState.value.uiMode)
+        compose.onNodeWithTag("media-viewer-content").assertIsDisplayed()
+        assertEquals(item.id, model.uiState.value.mediaPreviewItem?.id)
     }
 
     @Test fun manualVmGallerySaveRegistersItsPublicationAndReusesOriginalAfterDisconnect() {

@@ -196,6 +196,9 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
         val otherSave = state.mediaSaveFeedback.entries.firstOrNull {
             it.key != item.id && it.value is MediaSaveFeedback.Saving
         }
+        val feedbackForPhoto = state.cameraImportSourceId == item.id
+        val importError = state.error.takeIf { state.errorOperation == CameraOperation.MEDIA }
+        val importSummary = state.lastCameraImportReceiptSummary
         MediaViewerDialog(
             item = item,
             displayZone = displayZone,
@@ -221,8 +224,27 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
                 download(listOf(item))
             },
             actionsEnabled = viewerActionsEnabled,
+            onOpenInSerein = if (!state.previewMode && item.isPhoto && state.supports(CameraFeature.MEDIA_DOWNLOAD)) {
+                { actions.openInSerein(listOf(item)) }
+            } else null,
+            importFeedback = if (feedbackForPhoto && (state.cameraImportPreparing || importError != null || importSummary != null)) {
+                {
+                    when {
+                        state.cameraImportPreparing -> {
+                            Text(stringResource(R.string.preparing_media_for_serein, item.name), color = AppText)
+                            state.mediaDownloadProgress?.let { MediaSaveProgress(it) }
+                            TextButton(onClick = actions.cancelMediaDownload) { Text(stringResource(R.string.cancel_media_download)) }
+                        }
+                        importError != null -> Text(
+                            cameraAppErrorResource(importError)?.let { stringResource(it) } ?: importError,
+                            color = AppWarning,
+                        )
+                        importSummary != null -> ImportSummaryText(importSummary)
+                    }
+                }
+            } else null,
             onActions = {
-                actions.closeMediaPreview()
+                if (item.isVideo) actions.closeMediaPreview()
                 activeMetadataItemId = item.id
             },
             onDismiss = actions.closeMediaPreview,
@@ -279,6 +301,7 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
 
     activeMetadataItemId?.let { itemId ->
         val item = state.mediaItems.firstOrNull { it.id == itemId }
+            ?: state.mediaPreviewItem?.takeIf { it.id == itemId }
         if (item != null) {
             val detailOwner = MediaMetadataOwner(state.info, state.mediaSessionGeneration)
             fun canDispatchSingle(): Boolean = currentOwner().let { detailOwner.matches(it.connection, it.generation) }
@@ -292,7 +315,7 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
                 ratingSupported = state.supports(CameraFeature.MEDIA_RATING) && item.ratingWritable != false,
                 rotationSupported = state.supports(CameraFeature.MEDIA_ROTATE) && item.rotationWritable != false,
                 downloadSupported = !state.previewMode && state.supports(CameraFeature.MEDIA_DOWNLOAD),
-                sereinSupported = !state.previewMode && state.supports(CameraFeature.MEDIA_DOWNLOAD),
+                sereinSupported = item.isPhoto && !state.previewMode && state.supports(CameraFeature.MEDIA_DOWNLOAD),
                 deleteSupported = !state.previewMode && state.supports(CameraFeature.MEDIA_DELETE),
                 onDismiss = { activeMetadataItemId = null },
                 onProtect = { if (canDispatchSingle()) actions.setMediaProtection(item, it) },
@@ -721,16 +744,7 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
         }
 
         state.lastCameraImportReceiptSummary?.let { summary ->
-            Text(
-                stringResource(
-                    R.string.serein_import_result,
-                    summary.completed,
-                    summary.failed,
-                    summary.cancelled,
-                ),
-                color = if (summary.failed == 0) AppSuccess else AppWarning,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            )
+            ImportSummaryText(summary, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
         }
 
         when {
@@ -800,6 +814,15 @@ private fun MediaLibraryScopeBar(
             )
         }
     }
+}
+
+@Composable
+private fun ImportSummaryText(summary: CameraImportReceiptSummary, modifier: Modifier = Modifier) {
+    Text(
+        stringResource(R.string.serein_review_status, summary.imported, summary.duplicates, summary.failed, summary.cancelled),
+        color = if (summary.failed == 0 && summary.cancelled == 0) AppSuccess else AppWarning,
+        modifier = modifier,
+    )
 }
 
 @Composable

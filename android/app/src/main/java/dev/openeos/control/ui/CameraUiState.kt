@@ -175,6 +175,7 @@ data class CameraUiState(
     val cameraImportPreparing: Boolean = false,
     val pendingCameraImportHandoff: CameraImportHandoffSession? = null,
     val lastCameraImportReceiptSummary: CameraImportReceiptSummary? = null,
+    val cameraImportSourceId: String? = null,
     val liveViewFrameUrl: String? = null,
     val liveViewBitmap: Bitmap? = null,
     val nativeLiveViewSession: NativeLiveViewSession? = null,

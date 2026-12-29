@@ -14,7 +14,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -61,8 +64,22 @@ fun OpenEosControlApp(
     var showSavedJpegs by rememberSaveable { mutableStateOf(false) }
     val savedJpegs by viewModel.savedJpegState.collectAsStateWithLifecycle()
     val handoff by viewModel.cameraImportHandoffState.collectAsStateWithLifecycle()
+    val review by viewModel.importReview.state.collectAsStateWithLifecycle()
+    var handoffWasActive by rememberSaveable { mutableStateOf(false) }
+    var handoffInterrupted by rememberSaveable { mutableStateOf(false) }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     var launchedHandoffToken by rememberSaveable { mutableStateOf<Long?>(null) }
+    LaunchedEffect(handoff.busy, handoff.lastResult) {
+        if (!handoff.busy) {
+            handoff.lastResult?.let(viewModel.importReview::finished)
+            // Only the marker survives process death. Never reissue a grant or replay a transfer.
+            if (handoffWasActive && handoff.lastResult == null) {
+                launchedHandoffToken = null
+                handoffInterrupted = true
+            }
+        }
+        handoffWasActive = handoff.busy
+    }
     val context = LocalContext.current
     val mediaPickers = rememberCameraMediaPickerLaunchers(viewModel)
     val loadCubeLut = rememberCubeLutPickerLauncher(viewModel)
@@ -78,6 +95,7 @@ fun OpenEosControlApp(
         val token = handoff.active?.takeIf { it.phase == CameraImportHandoffPhase.READY }?.token ?: return@LaunchedEffect
         val session = viewModel.claimSereinLaunch(token) ?: return@LaunchedEffect
         launchedHandoffToken = token
+        handoffWasActive = true
         try {
             sereinLauncher.launch(SereinImportIntents.create(session, viewModel.cameraImportTargetPackage))
         } catch (_: ActivityNotFoundException) {
@@ -300,6 +318,20 @@ fun OpenEosControlApp(
                     onStopAutomaticImport = viewModel::stopForegroundJpegImport,
                     onRecheck = { viewModel.recheckSavedJpeg(context, it) },
                     onDismiss = { showSavedJpegs = false },
+                )
+            }
+            review?.let { plan ->
+                CameraImportReviewDialog(plan,
+                    onConfirm = { viewModel.confirmCameraImport(context, plan, it) },
+                    onDismiss = viewModel.importReview::dismiss)
+            }
+            if (handoffInterrupted) {
+                AlertDialog(
+                    onDismissRequest = { handoffInterrupted = false },
+                    text = { Text(stringResource(R.string.serein_review_interrupted)) },
+                    confirmButton = {
+                        TextButton(onClick = { handoffInterrupted = false }) { Text(stringResource(R.string.done)) }
+                    },
                 )
             }
             if (showDownloadHistory) {
