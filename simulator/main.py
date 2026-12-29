@@ -7,6 +7,7 @@ import zlib
 from contextlib import suppress
 from datetime import UTC, datetime
 from email.utils import format_datetime
+from fractions import Fraction
 from functools import lru_cache
 from io import BytesIO
 from typing import Literal
@@ -14,7 +15,8 @@ from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
-from PIL import Image, ImageDraw
+from PIL import ExifTags, Image, ImageDraw
+from PIL.TiffImagePlugin import IFDRational
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 TemperatureStatusValue = Literal[
@@ -1891,11 +1893,12 @@ def canonical_media_item(item_id: str) -> dict[str, object]:
 
 
 def media_info(item: dict[str, object]) -> dict[str, object]:
+    size = item.get("size_bytes")
+    if size is None:
+        stored = uploaded_media_payloads.get(str(item["id"]))
+        size = len(stored[0] if stored else camera_frame_jpeg())
     return {
-        "filesize": item.get(
-            "size_bytes",
-            len(uploaded_media_payloads.get(str(item["id"]), (camera_frame_jpeg(), ""))[0]),
-        ),
+        "filesize": size,
         "protect": "enable" if item.get("protect") is True else "disable",
         "archive": "enable" if item.get("archive") is True else "disable",
         "rotate": str(item.get("rotate", 0)),
@@ -2623,6 +2626,9 @@ async def canon_capture_still(payload: dict[str, object]) -> Response:
             "display": fixture["display_failures"],
             "original": fixture["original_failures"],
         }
+    else:
+        # A later focus move or exposure change must not rewrite an earlier shot.
+        uploaded_media_payloads[name] = (camera_frame_jpeg(capture_name=name), "image/jpeg")
     state["media"].insert(
         0,
         {
@@ -2966,7 +2972,7 @@ def capture_delivery_jpeg(representation: str) -> bytes:
     return output.getvalue()
 
 
-def camera_frame_jpeg() -> bytes:
+def camera_frame_jpeg(*, capture_name: str | None = None) -> bytes:
     image = Image.new("RGB", (960, 540), color=(17, 24, 39))
     drawing = ImageDraw.Draw(image)
     drawing.rectangle((52, 52, 907, 487), fill=(31, 41, 55), outline=(100, 116, 139), width=2)
@@ -2976,7 +2982,18 @@ def camera_frame_jpeg() -> bytes:
     status_color = (233, 75, 75) if state["recording"] else (88, 199, 123)
     drawing.ellipse((72, 72, 92, 92), fill=status_color)
     output = BytesIO()
-    image.save(output, format="JPEG", quality=88, optimize=True)
+    exif: Image.Exif | bytes = b""
+    if capture_name:
+        exif = Image.Exif()
+        exposure = state["exposure"]
+        exif[ExifTags.Base.ImageDescription] = capture_name
+        exif[ExifTags.IFD.Exif] = {
+            ExifTags.Base.ExposureTime: IFDRational(Fraction(exposure["shutter"])),
+            ExifTags.Base.FNumber: IFDRational(Fraction(exposure["aperture"])),
+            ExifTags.Base.ISOSpeedRatings: int(exposure["iso"]),
+            ExifTags.Base.WhiteBalance: int(exposure["white_balance"] != "auto"),
+        }
+    image.save(output, format="JPEG", quality=88, optimize=True, exif=exif)
     return output.getvalue()
 
 

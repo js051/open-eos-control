@@ -2,9 +2,11 @@ import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from io import BytesIO
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from PIL import ExifTags, Image
 
 from main import (
     CANON_DISCOVERY,
@@ -38,6 +40,30 @@ def setup_function() -> None:
     state.clear()
     state.update(initial_state())
     uploaded_media_payloads.clear()
+
+
+def test_canonical_shutter_keeps_the_original_and_exposure_at_capture_time() -> None:
+    shutter = "/ccapi/ver100/shooting/control/shutterbutton"
+    listing = "/ccapi/ver100/contents?page=1&order=desc"
+    assert client.post(shutter, json={"af": True}).status_code == 204
+    first = client.get(listing).json()["path"][0]
+    original = client.get(first).content
+    assert client.put(
+        "/ccapi/ver100/shooting/liveview/afframeposition", json={"positionx": 4000, "positiony": 1600}
+    ).status_code == 204
+    client.patch("/ccapi/exposure", json={"iso": "1600"}).raise_for_status()
+    assert client.post(shutter, json={"af": False}).status_code == 204
+    second = client.get(listing).json()["path"][0]
+    assert client.get(first).content == original
+    assert client.get(f"{first}?kind=info").json()["filesize"] == len(original)
+    with Image.open(BytesIO(original)) as a, Image.open(BytesIO(client.get(second).content)) as b:
+        assert a.tobytes() != b.tobytes()
+        settings = a.getexif().get_ifd(ExifTags.IFD.Exif)
+        assert settings[ExifTags.Base.ISOSpeedRatings] == 800
+        assert float(settings[ExifTags.Base.ExposureTime]) == 1 / 50
+        assert float(settings[ExifTags.Base.FNumber]) == 2.8
+        assert settings[ExifTags.Base.WhiteBalance] == 0
+        assert b.getexif().get_ifd(ExifTags.IFD.Exif)[ExifTags.Base.ISOSpeedRatings] == 1600
 
 
 def test_state_endpoint_is_sanitized_and_resettable() -> None:
