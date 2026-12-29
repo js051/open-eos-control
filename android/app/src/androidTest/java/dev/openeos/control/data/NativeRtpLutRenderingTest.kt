@@ -198,6 +198,7 @@ class NativeRtpLutRenderingTest {
                     val format = codec.outputFormat
                     outputFormat = describeFormat(format)
                     assertFixtureColorFormat(format)
+                    renderer.outputFormatChanged(codec, prepared.configuration, format)
                 }
                 if (output >= 0) {
                     outputCount++

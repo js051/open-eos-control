@@ -68,6 +68,25 @@ class NativeVideoLutTest {
         assertFalse(nativeLutColorSupported(1, 3, 10))
     }
 
+    @Test fun gfxstreamCorrectionNeedsBothTheKnownDecoderAndConsistentLimited709() {
+        val signal = H264VuiColor(fullRange = false, primaries = 1, transfer = 1, matrix = 1)
+        fun needs(hardware: String = "ranchu", api: Int = 34, decoder: String = "c2.goldfish.h264.decoder",
+            color: H264VuiColor = signal, standard: Int? = 1, range: Int? = 2, transfer: Int? = 3) =
+            needsGfxstream709Correction(hardware, api, decoder, color, standard, range, transfer)
+        assertTrue(needs())
+        assertTrue(needs(api = 36))
+        assertFalse(needs(api = 37))
+        assertFalse(needs(hardware = "phone"))
+        assertFalse(needs(decoder = "c2.android.avc.decoder"))
+        assertFalse(needs(color = signal.copy(fullRange = true)))
+        assertFalse(needs(color = signal.copy(matrix = 6)))
+        assertFalse(needs(color = signal.copy(primaries = null)))
+        assertFalse(needs(color = signal.copy(transfer = 16)))
+        assertFalse(needs(standard = 2))
+        assertFalse(needs(range = null))
+        assertFalse(needs(transfer = 6))
+    }
+
     @Test fun highDepthAndMalformedSpsCannotEnablePreviewLut() {
         for (profile in listOf(66, 77, 88, 100)) {
             assertTrue(nativeLutH264ProfileSupported(byteArrayOf(0x67, profile.toByte(), 0, 31)))
