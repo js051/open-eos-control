@@ -1,6 +1,7 @@
 package dev.openeos.control.ui
 
 import dev.openeos.control.data.CameraInfo
+import dev.openeos.control.data.CameraMediaFolder
 import dev.openeos.control.data.CameraMediaItem
 import dev.openeos.control.importing.CameraImportChecksumAlgorithm
 import dev.openeos.control.importing.CameraImportChecksumScope
@@ -9,6 +10,8 @@ import dev.openeos.control.importing.CameraImportMediaKind
 import dev.openeos.control.importing.CameraImportSourceChecksumV1
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -46,6 +49,7 @@ class CameraImportHandoffTest {
         assertEquals(CameraImportCompanionRole.RAW, raw.companionRole)
         assertEquals(CameraImportMediaKind.JPEG, jpeg.mediaKind)
         assertEquals(CameraImportCompanionRole.JPEG, jpeg.companionRole)
+        assertNotNull(raw.captureGroupHint)
         assertEquals(raw.captureGroupHint, jpeg.captureGroupHint)
         assertEquals(raw.captureCorrelationId, jpeg.captureCorrelationId)
         assertEquals("camera-demo-0001", raw.cameraId)
@@ -53,6 +57,27 @@ class CameraImportHandoffTest {
         assertNull(raw.capturedAt)
         assertFalse(raw.toString().contains(camera.serial))
         assertFalse(raw.sourceRevision.orEmpty().contains("camera/path"))
+    }
+
+    @Test
+    fun groupingRequiresSameStorageFolderAndTimeAndNeverReplacesContentEvidence() {
+        val shot = item("test-photo", "DEMO0001.JPG")
+        val card2 = shot.copy(storageScope = "second")
+        val folder2 = shot.copy(folder = CameraMediaFolder("different", "same label"))
+        assertEquals(shot.opaqueStorageId("camera"), folder2.opaqueStorageId("camera"))
+        assertNotEquals(shot.opaqueStorageId("camera"), card2.opaqueStorageId("camera"))
+        assertNotEquals(shot.opaqueStorageId("camera"), shot.opaqueStorageId("another"))
+        assertNotEquals(shot.companionKey(), card2.companionKey())
+        assertNotEquals(shot.companionKey(), folder2.companionKey())
+        assertNotEquals(shot.companionKey(), shot.copy(captureTime = "2026-08-21 12:35:01").companionKey())
+        assertNull(shot.copy(folder = null).companionKey())
+        assertNull(shot.copy(captureTime = null).companionKey())
+        assertNull(shot.copy(captureTime = "2026-08-21").companionKey())
+        fun revision(hash: String) = shot.toImportDescriptor(
+            "session-test", "media-test", CameraInfo(true, "Test", "unknown", "ccapi"),
+            "camera-test", "storage-test", "0.5.0", 1024L, checksum().copy(value = hash),
+        ).sourceRevision
+        assertNotEquals(revision("b".repeat(64)), revision("c".repeat(64)))
     }
 
     @Test
@@ -71,6 +96,8 @@ class CameraImportHandoffTest {
         widthPixels = 6000,
         heightPixels = 4000,
         rotationDegrees = 90,
+        folder = CameraMediaFolder("first-folder", "same label"),
+        storageScope = "first",
     )
 
     private fun checksum() = CameraImportSourceChecksumV1(

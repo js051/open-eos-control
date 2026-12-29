@@ -3611,6 +3611,9 @@ class CcapiClient(
         return map { path ->
             val kind = path.mediaKind()
             val cached = synchronized(mediaOrderingInfoCache) { mediaOrderingInfoCache[path] }
+            val parent = path.substringBeforeLast('/', "")
+            val folder = if (folders.containsKey(parent)) folders[parent]
+                else path.mediaFolder().also { folders[parent] = it }
             CameraMediaItem(
                 id = path,
                 name = path.substringAfterLast('/'),
@@ -3619,10 +3622,9 @@ class CcapiClient(
                 sizeBytes = cached?.sizeBytes,
                 previewAvailable = path.isCcapiDisplayPreviewPath(),
                 streamAvailable = kind == "video",
-                folder = path.substringBeforeLast('/', "").let { parent ->
-                    if (folders.containsKey(parent)) folders[parent]
-                    else path.mediaFolder().also { folders[parent] = it }
-                },
+                folder = folder,
+                storageScope = folder?.id?.substringAfter("/contents/", "")?.substringBefore('/')
+                    ?.takeIf { it.isNotBlank() }?.let { "ccapi:$it" },
             )
         }
     }

@@ -96,16 +96,30 @@ class SavedJpegStagingTest {
         assertEquals(64 * 1024, output.size())
     }
 
+    @Test fun unreportedSizesCannotConsumeTheSpaceReservedForOtherPhotos() {
+        assertEquals(43L, cameraImportBytes(listOf(42L, null)))
+        assertThrows(IllegalArgumentException::class.java) { cameraImportBytes(listOf(0L)) }
+        val output = ByteArrayOutputStream()
+        val limited = CameraImportOutput(output, available = 3, expected = null)
+        limited.write(byteArrayOf(1, 2))
+        limited.write(3)
+        assertThrows(CameraImportSpaceException::class.java) { limited.write(byteArrayOf(4, 5)) }
+        assertArrayEquals(byteArrayOf(1, 2, 3), output.toByteArray())
+        val changed = CameraImportOutput(output, available = 32, expected = 2)
+        assertThrows(IllegalStateException::class.java) { changed.write(byteArrayOf(1, 2, 3)) }
+        assertEquals(3, output.size())
+    }
+
     @Test fun batchSpaceRequiresReserveAndSaturatesOverflow() {
         val size = bytes.size.toLong()
-        requireSavedJpegStagingSpace(size, size + SAVED_JPEG_STAGING_RESERVE_BYTES, true)
-        assertThrows(SavedJpegStagingSpaceException::class.java) {
-            requireSavedJpegStagingSpace(size, size + SAVED_JPEG_STAGING_RESERVE_BYTES - 1, true)
+        requireCameraImportSpace(size, size + CAMERA_IMPORT_RESERVE_BYTES, true)
+        assertThrows(CameraImportSpaceException::class.java) {
+            requireCameraImportSpace(size, size + CAMERA_IMPORT_RESERVE_BYTES - 1, true)
         }
-        assertThrows(SavedJpegStagingSpaceException::class.java) { requireSavedJpegStagingSpace(size, Long.MAX_VALUE, false) }
+        assertThrows(CameraImportSpaceException::class.java) { requireCameraImportSpace(size, Long.MAX_VALUE, false) }
         val huge = savedJpegStagingBytes(listOf(evidence(bytes).copy(byteLength = Long.MAX_VALUE), evidence(bytes)))
         assertEquals(Long.MAX_VALUE, huge)
-        assertThrows(SavedJpegStagingSpaceException::class.java) { requireSavedJpegStagingSpace(huge, Long.MAX_VALUE, true) }
+        assertThrows(CameraImportSpaceException::class.java) { requireCameraImportSpace(huge, Long.MAX_VALUE, true) }
     }
 
     @Test fun admissionRejectsEmptyOversizedOrInvalidPublicationEvidence() {

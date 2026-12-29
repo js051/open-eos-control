@@ -130,6 +130,7 @@ class UsbPtpObservedFoldersTest {
         backend.close()
 
         wire.assertCommands(listCommands(listOf(dcim, photos, image, root)))
+        assertEquals(listOf("ptp:$STORAGE", "ptp:$STORAGE"), listed.map { it.storageScope })
         assertEquals(listOf("Storage 00010001 / DCIM / 100EOS", "Storage 00010001"), listed.map { it.folder?.label })
         assertEquals(listOf("ptp:00010001:0000000B", "ptp:00010001:00000000"), listed.map { it.folder?.id })
         assertEquals(listOf(listed), progress)

@@ -3360,9 +3360,12 @@ class CameraViewModel(
             } catch (cancelled: CancellationException) {
                 handoffOwner.finish(lease.token, CameraImportHandoffOutcome(issue = CameraImportHandoffIssue.CANCELLED))
                 throw cancelled
-            } catch (_: Exception) {
-                handoffOwner.finish(lease.token, CameraImportHandoffOutcome(issue = CameraImportHandoffIssue.PREPARATION_FAILED))
-                updateCamera { it.copy(error = appContext.getString(R.string.serein_prepare_failed), errorOperation = CameraOperation.MEDIA) }
+            } catch (error: Exception) {
+                val outOfSpace = error is CameraImportSpaceException
+                val issue = if (outOfSpace) CameraImportHandoffIssue.INSUFFICIENT_SPACE else CameraImportHandoffIssue.PREPARATION_FAILED
+                val message = if (outOfSpace) R.string.saved_jpegs_issue_space else R.string.serein_prepare_failed
+                handoffOwner.finish(lease.token, CameraImportHandoffOutcome(issue = issue))
+                updateCamera { it.copy(error = appContext.getString(message), errorOperation = CameraOperation.MEDIA) }
             } finally {
                 updateCamera { it.copy(cameraImportPreparing = false, mediaBatchProgress = null,
                     activeMediaDownloadName = null, mediaDownloadProgress = null) }

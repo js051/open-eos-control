@@ -614,6 +614,8 @@ data class CameraMediaItem(
     val archiveWritable: Boolean? = null,
     val rotationWritable: Boolean? = null,
     val deleteWritable: Boolean? = null,
+    /** Transport-scoped storage, not a persistent physical card identity or a display label. */
+    val storageScope: String? = null,
 )
 
 /**
