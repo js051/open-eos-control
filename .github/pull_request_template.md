@@ -13,6 +13,8 @@
 - [ ] No credentials, serials, diagnostic dumps, or machine-local paths added
 - [ ] Unsupported capabilities remain hidden or explicitly limited
 
+<!-- Optional integrations only: link evidence for a clean public debug build and tests without private access, plus the standalone flow without an account, external service or companion app. Separate fixture results from real app and camera evidence. See docs/photography-workflow.md. -->
+
 ## Device Status
 
 - [ ] Deterministic simulator/fixture validation only
