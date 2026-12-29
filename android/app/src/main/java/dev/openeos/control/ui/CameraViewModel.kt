@@ -3477,10 +3477,17 @@ class CameraViewModel(
     internal fun claimSereinLaunch(token: Long): CameraImportHandoffSession? =
         handoffOwner.claimLaunch(token)?.session?.also { photography.sending(token) }
 
-    internal fun handleSereinResult(context: Context, token: Long, resultCode: Int, data: Intent?) {
-        val lease = handoffOwner.claimResult(token) ?: return
-        val session = requireNotNull(lease.session)
+    internal fun handleSereinResult(context: Context, key: CameraImportReturnKey, resultCode: Int, data: Intent?) {
         val appContext = context.applicationContext
+        val current = handoffOwner.state.value.active
+        val lease = if (current == null) {
+            handoffOwner.claimRestoredReceipt(CameraImportStagingReservation(key.sessionId)) { reservation ->
+                withContext(Dispatchers.IO) { CameraImportHandoffStorage(appContext).cleanup(reservation) }
+            }
+        } else {
+            if (current.session?.returnKey != key) return
+            handoffOwner.claimResult(current.token)
+        } ?: return
         // Receipt IO belongs to the retained transaction, even while a replacement camera is busy.
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             var outcome = CameraImportHandoffOutcome(issue = CameraImportHandoffIssue.RECEIPT_INVALID)
@@ -3492,7 +3499,8 @@ class CameraViewModel(
                         val receiptUri = requireNotNull(data.data)
                         val resultType = data.type ?: appContext.contentResolver.getType(receiptUri)
                         require(resultType == dev.openeos.control.importing.CameraImportAndroidIntentV1.RECEIPT_MIME_TYPE)
-                        CameraImportHandoffOutcome(summary = readCameraImportReceiptBatch(appContext, receiptUri, session))
+                        val expected = lease.session?.expectedOriginals ?: CameraImportHandoffStorage(appContext).restoreEvidence(key)
+                        CameraImportHandoffOutcome(summary = readCameraImportReceiptBatch(appContext, receiptUri, key.sessionId, expected))
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -3503,7 +3511,7 @@ class CameraViewModel(
                 outcome = CameraImportHandoffOutcome(issue = CameraImportHandoffIssue.RECEIPT_INVALID)
             } finally {
                 publishCameraHandoffOutcome(appContext, lease, outcome)
-                handoffOwner.finish(token, outcome)
+                handoffOwner.finish(lease.token, outcome)
             }
         }
     }

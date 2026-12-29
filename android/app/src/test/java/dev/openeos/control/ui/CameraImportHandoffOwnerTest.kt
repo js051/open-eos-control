@@ -16,6 +16,29 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CameraImportHandoffOwnerTest {
+    @Test fun restoredReceiptCannotLaunchOrDisplaceAnotherHandoff() = runTest {
+        val owner = CameraImportHandoffOwner<String>(backgroundScope)
+        val cleaned = mutableListOf<String>()
+        val restored = requireNotNull(owner.claimRestoredReceipt(reservation("return")) {
+            cleaned += it.sessionId; true
+        })
+        assertEquals(CameraImportHandoffPhase.READING_RECEIPT, restored.phase)
+        assertNull(restored.session)
+        assertNull(owner.claimLaunch(restored.token))
+        assertNull(owner.claimResult(restored.token))
+        assertNull(owner.claimRestoredReceipt(reservation("again")) { true })
+        assertNull(owner.acquire(CameraImportHandoffOrigin.CAMERA, reservation("busy")) { true })
+        val outcome = CameraImportHandoffOutcome(summary = CameraImportReceiptSummary(1, 1, 1, 0, setOf(2)))
+        assertTrue(owner.finish(restored.token, outcome))
+        runCurrent()
+        assertEquals(outcome, owner.state.value.lastResult?.outcome)
+        assertEquals(listOf("return"), cleaned)
+        assertNull(owner.claimRestoredReceipt(reservation("return")) { true })
+        val next = requireNotNull(owner.acquire(CameraImportHandoffOrigin.CAMERA, reservation("new")) { true })
+        assertFalse(owner.finish(restored.token, outcome))
+        assertTrue(owner.owns(next.token))
+    }
+
     @Test fun cameraResetCannotReleaseLocalOrAlreadyLaunchedCameraLease() = runTest {
         val owner = CameraImportHandoffOwner<String>(backgroundScope)
         val cleaned = mutableListOf<String>()

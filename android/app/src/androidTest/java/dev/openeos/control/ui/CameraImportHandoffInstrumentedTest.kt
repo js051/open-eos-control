@@ -116,7 +116,7 @@ class CameraImportHandoffInstrumentedTest {
     }
 
     @Test
-    fun receiptMustCoverTheExactHandoffSession() = runBlocking {
+    fun receiptMustCoverTheExactHandoffSession(): Unit = runBlocking {
         val storage = CameraImportHandoffStorage(context)
         val bytes = byteArrayOf(1, 2, 3)
         val item = CameraMediaItem("synthetic-media-0002", "DEMO0002.JPG", "image", bytes.size.toLong())
@@ -165,13 +165,28 @@ class CameraImportHandoffInstrumentedTest {
                 receiptFile,
             )
             assertThrows(IllegalArgumentException::class.java) {
-                readCameraImportReceiptBatch(context, receiptUri, session)
+                readCameraImportReceiptBatch(context, receiptUri, session.sessionId, session.expectedOriginals)
             }
 
             receiptFile.writeText(CameraImportJsonCodecV1.encodeReceiptBatch(batch))
-            val summary = readCameraImportReceiptBatch(context, receiptUri, session)
+            val restored = CameraImportHandoffStorage(context).restoreEvidence(session.returnKey)
+            assertEquals(session.expectedOriginals, restored)
+            val summary = readCameraImportReceiptBatch(context, receiptUri, session.sessionId, restored)
             assertEquals(1, summary.completed)
             assertEquals(0, summary.failed)
+
+            val manifest = File(receiptFile.parentFile, "manifest.json")
+            val original = manifest.readText()
+            val changed = original.replace("DEMO0002.JPG", "DEMO0003.JPG")
+            assertFalse(original == changed)
+            manifest.writeText(changed)
+            assertThrows(IllegalArgumentException::class.java) { storage.restoreEvidence(session.returnKey) }
+            manifest.writeText(original)
+            assertTrue(manifest.setLastModified(1_000))
+            assertThrows(IllegalArgumentException::class.java) { storage.restoreEvidence(session.returnKey) }
+            assertTrue(manifest.delete())
+            assertThrows(IllegalArgumentException::class.java) { storage.restoreEvidence(session.returnKey) }
+            assertThrows(IllegalArgumentException::class.java) { session.returnKey.copy(sessionId = "../other") }
         } finally {
             storage.cleanup(session.sessionId)
         }
