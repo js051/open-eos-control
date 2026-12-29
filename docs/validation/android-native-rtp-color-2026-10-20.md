@@ -1,6 +1,23 @@
 # Android native RTP color diagnosis, 2026-10-20
 
-## Status
+## Follow-up: December 2026
+
+[Run 52488382978](https://github.com/js051/open-eos-control/actions/runs/52488382978)
+again failed native identity color on API 34 and 36. A local API 34 AVD
+reproduced all twelve gfxstream-default bytes in the table below. The same
+AVD then passed the unchanged first-picture, RGB, swap, nonlinear LUT and
+post-LUT scope assertions with a shared renderer correction before the cube.
+This is local emulator evidence, not physical-camera validation.
+
+The correction is limited to the ranchu API 34/36 host AVC decoder with
+matching explicit 8-bit, limited-range BT.709 VUI and reported SDR format.
+It reverses the default gfxstream matrix and offsets before mapping to BT.709.
+Already clipped channels cannot be recovered. Recheck this workaround when
+upgrading the host renderer: a host that fixes its own matrix must not be
+corrected twice. Decoder selection, input pictures, format admission and the
+physical-device color path remain unchanged.
+
+## Original status (October 2026)
 
 The forced reference-decoder candidate **failed** on API 34 and API 36. It is
 withdrawn: the shared production/test factory again delegates directly to

@@ -1,12 +1,15 @@
 package dev.openeos.control.ui
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,30 +21,36 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.composables.icons.lucide.R as LucideR
 import dev.openeos.control.R
 import java.time.ZoneId
+import kotlinx.coroutines.launch
 
 /** Local Gallery references and handoff feedback, outside every camera-session UI subtree. */
 @Composable
@@ -68,11 +77,7 @@ internal fun SavedJpegDialog(
     val cameraOutcome = active?.takeIf { it.origin == CameraImportHandoffOrigin.CAMERA }?.outcome
         ?: handoff.lastResult?.takeIf { active == null && it.origin == CameraImportHandoffOrigin.CAMERA }?.outcome
     val selectedCount = state.rows.count { it.id in state.selectedIds && it.id !in state.unavailableIds }
-    LaunchedEffect(state.outcome, cleanupUnconfirmed, localPhase) {
-        if (state.outcome != null || cleanupUnconfirmed || localPhase != null) {
-            listState.scrollToItem(2)
-        }
-    }
+    val scope = rememberCoroutineScope()
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -81,8 +86,7 @@ internal fun SavedJpegDialog(
             shape = MaterialTheme.shapes.extraLarge,
         ) {
             Column(Modifier.padding(16.dp)) {
-                // All long text, controls and records share the scroll area. Only the concise
-                // selection count and Close action stay fixed in short landscape windows.
+                // Keep the selected row in view. Detailed results only take focus on request.
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth().testTag("saved-jpegs-list"),
                     state = listState,
@@ -154,13 +158,6 @@ internal fun SavedJpegDialog(
                             }
                         }
                     }
-                    item(key = "send") {
-                        Button(
-                            onClick = onSend,
-                            enabled = selectedCount > 0 && !handoff.busy && !automaticImportActive,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("saved-jpegs-send"),
-                        ) { Text(stringResource(R.string.saved_jpegs_send, selectedCount)) }
-                    }
                     item(key = "clear") {
                         TextButton(
                             onClick = { confirmClear = true },
@@ -203,17 +200,13 @@ internal fun SavedJpegDialog(
                         )
                     }
                 }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        stringResource(R.string.saved_jpegs_selected_count, selectedCount, state.rows.size),
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp).testTag("saved-jpegs-selection-count"),
-                    )
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("saved-jpegs-close"),
-                    ) { Text(stringResource(R.string.download_history_close)) }
-                }
+                HorizontalDivider()
+                SavedJpegActions(
+                    state, selectedCount, localPhase, cleanupUnconfirmed,
+                    canSend = !handoff.busy && !automaticImportActive && selectedCount > 0,
+                    onDetails = { scope.launch { listState.scrollToItem(2) } },
+                    onSend = onSend, onDismiss = onDismiss,
+                )
             }
         }
     }
@@ -238,6 +231,91 @@ internal fun SavedJpegDialog(
             dismissButton = {
                 TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.cancel)) }
             },
+        )
+    }
+}
+
+@Composable
+private fun SavedJpegActions(
+    state: SavedJpegUiState,
+    selectedCount: Int,
+    phase: CameraImportHandoffPhase?,
+    cleanupUnconfirmed: Boolean,
+    canSend: Boolean,
+    onDetails: () -> Unit,
+    onSend: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val outcome = state.outcome
+    val summary = outcome?.summary
+    val status = when {
+        cleanupUnconfirmed -> R.string.saved_jpegs_status_cleanup
+        phase == CameraImportHandoffPhase.PREPARING -> R.string.saved_jpegs_status_preparing
+        phase != null -> R.string.saved_jpegs_status_waiting
+        outcome?.issue == CameraImportHandoffIssue.CANCELLED -> R.string.download_history_outcome_cancelled
+        outcome?.issue != null -> R.string.saved_jpegs_status_unconfirmed
+        summary == null -> null
+        summary.failed > 0 -> R.string.saved_jpegs_status_failed
+        summary.cancelled > 0 && summary.imported + summary.duplicates == 0 -> R.string.download_history_outcome_cancelled
+        summary.cancelled > 0 -> R.string.saved_jpegs_status_partial
+        summary.imported == 0 -> R.string.saved_jpegs_status_duplicate
+        else -> R.string.saved_jpegs_status_imported
+    }
+    var showStatus by remember(outcome, phase, cleanupUnconfirmed) { mutableStateOf(true) }
+    val submittedIds = remember(outcome) { state.selectedIds }
+    val density = LocalDensity.current
+    val description = stringResource(R.string.saved_jpegs_send, selectedCount)
+    Row(
+        Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (status != null && showStatus && (phase != null || cleanupUnconfirmed || submittedIds == state.selectedIds)) {
+            val details = stringResource(R.string.saved_jpegs_status_details)
+            Row(
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    .testTag("saved-jpegs-status")
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+                    .clickable(role = Role.Button, onClickLabel = details) {
+                        showStatus = false
+                        onDetails()
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (summary != null && status == R.string.saved_jpegs_status_imported) stringResource(status, summary.imported)
+                    else stringResource(status),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (cleanupUnconfirmed || (summary?.failed ?: 0) > 0 || outcome?.issue != null)
+                        AppWarning else AppText,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(painterResource(LucideR.drawable.lucide_ic_chevron_up), null, Modifier.size(18.dp))
+            }
+        } else {
+            Text(
+                stringResource(R.string.saved_jpegs_selected_count, selectedCount, state.rows.size),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f).padding(end = 6.dp).testTag("saved-jpegs-selection-count"),
+            )
+        }
+        Button(
+            onClick = onSend,
+            enabled = canSend,
+            contentPadding = PaddingValues(horizontal = 10.dp),
+            modifier = Modifier.align(Alignment.Bottom).heightIn(min = 48.dp).testTag("saved-jpegs-send")
+                .semantics { contentDescription = description },
+        ) {
+            if (density.fontScale < 1.5f) {
+                Icon(painterResource(LucideR.drawable.lucide_ic_send), null, Modifier.padding(end = 6.dp).size(16.dp))
+            }
+            Text(stringResource(R.string.saved_jpegs_destination), style = MaterialTheme.typography.labelMedium)
+        }
+        ToolIconButton(
+            icon = LucideR.drawable.lucide_ic_x,
+            description = stringResource(R.string.download_history_close),
+            onClick = onDismiss,
+            modifier = Modifier.align(Alignment.Bottom),
+            testTag = "saved-jpegs-close",
         )
     }
 }

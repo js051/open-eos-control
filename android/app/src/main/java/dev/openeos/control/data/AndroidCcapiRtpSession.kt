@@ -762,6 +762,7 @@ internal class AndroidCcapiRtpSession(
                                                 optional(MediaFormat.KEY_COLOR_STANDARD), optional(MediaFormat.KEY_COLOR_TRANSFER), optional("bit-depth"))) {
                                             throw LutFallback(NativeVideoLutStatus.UNSUPPORTED_COLOR)
                                         }
+                                        lutRenderer.outputFormatChanged(codec, configuration, outputFormat)
                                     }
                                     formatGeneration = videoFormatGeneration.incrementAndGet()
                                     pendingRendered.clear()

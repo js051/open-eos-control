@@ -764,6 +764,9 @@ class CameraRecordingReviewRecoveryTest {
         assertTrue(cancelledBeforeSend.isCancelled)
         assertTrue(peer.recordingActions.isEmpty())
         assertNull(model.uiState.value.pendingRecordingCommand)
+        // A successful HTTP response can race cancellation after the gate opens.
+        // Exercise the unacknowledged case explicitly while the peer still applies Start.
+        peer.dropNextRecordingResponse.set(true)
         val gate = peer.gateNextRecording()
         model.toggleRecording()
         assertTrue(pumpUntil { gate.entered.count == 0L })
@@ -773,6 +776,10 @@ class CameraRecordingReviewRecoveryTest {
         gate.release.countDown()
         assertTrue(pumpUntil { job.isCompleted && !model.uiState.value.busy })
         assertTrue(job.isCancelled)
+        val receipt = requireNotNull(model.uiState.value.recordingReceipt)
+        assertTrue(receipt.toString(), receipt.requestCancelled)
+        assertEquals(dev.openeos.control.data.RecordingResponseEvidence.UNKNOWN, receipt.response)
+        assertTrue(model.uiState.value.recordingStopAvailable)
         assertTrue(model.uiState.value.recordingCommandUnconfirmed)
         assertEquals(RecordingCommand.START, model.uiState.value.pendingRecordingCommand)
         peer.reportedRecording.set(false)

@@ -4346,6 +4346,7 @@ class CcapiClientTest {
         val item = client.listMedia().single()
         assertEquals(path, item.id)
         assertEquals(CameraMediaFolder(parent, "card2/DCIM/Travel + 素材"), item.folder)
+        assertEquals("ccapi:card2", item.storageScope)
         assertEquals(2, server.requestCount)
         server.takeRequest()
         server.takeRequest()

@@ -2756,6 +2756,7 @@ private fun PtpObjectInfo.toMediaItem(
     widthPixels = imageWidth.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt(),
     heightPixels = imageHeight.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt(),
     folder = folder,
+    storageScope = storageId.takeIf { it in 1L..0xffff_fffeL }?.let { "ptp:$it" },
     deleteWritable = deleteWritable,
 )
 

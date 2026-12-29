@@ -504,6 +504,8 @@ internal fun MediaViewerDialog(
     otherDownloadProgress: CameraMediaTransferProgress? = null,
     onCancelDownload: () -> Unit = {},
     onDownload: () -> Unit = {},
+    onOpenInSerein: (() -> Unit)? = null,
+    importFeedback: (@Composable () -> Unit)? = null,
     actionsEnabled: Boolean = false,
     onActions: () -> Unit = {},
     onDismiss: () -> Unit,
@@ -512,7 +514,7 @@ internal fun MediaViewerDialog(
     // Dialog creates a new Android view root from LocalView's context. Preserve the
     // caller's localized resource context across that boundary, including language changes.
     val resourceContext = LocalContext.current
-    val hasSaveFeedback = saveFeedback != null || otherDownloadName != null
+    val hasSaveFeedback = saveFeedback != null || otherDownloadName != null || importFeedback != null
     val captureTime = mediaCaptureTimeLabel(item.captureTime, displayZone, stringResource(R.string.media_time_zone_unknown))
     val size = mediaByteSizeLabel(item.sizeBytes)
     val dimensions = mediaDimensionsLabel(item)
@@ -528,6 +530,7 @@ internal fun MediaViewerDialog(
                     .windowInsetsPadding(WindowInsets.safeDrawing),
             ) {
                 val maximumFeedbackHeight = maxHeight * 0.4f
+                val showEditShortcut = maxWidth >= 340.dp
                 Column(Modifier.fillMaxSize()) {
                     Row(
                         Modifier.fillMaxWidth().height(76.dp)
@@ -555,6 +558,15 @@ internal fun MediaViewerDialog(
                                     maxLines = 1,
                                 )
                             }
+                        }
+                        if (onOpenInSerein != null && showEditShortcut) {
+                            ToolIconButton(
+                                LucideR.drawable.lucide_ic_palette,
+                                stringResource(R.string.open_media_in_serein, item.name),
+                                onOpenInSerein,
+                                enabled = !downloadBusy,
+                                tint = Color.White,
+                            )
                         }
                         if (downloadEnabled) {
                             ToolIconButton(
@@ -652,6 +664,7 @@ internal fun MediaViewerDialog(
                         MediaSaveFeedbackPanel(
                             item = item,
                             feedback = saveFeedback,
+                            importFeedback = importFeedback,
                             otherDownloadName = otherDownloadName,
                             otherDownloadProgress = otherDownloadProgress,
                             captureTime = captureTime,
@@ -673,6 +686,7 @@ internal fun MediaViewerDialog(
 private fun MediaSaveFeedbackPanel(
     item: CameraMediaItem,
     feedback: MediaSaveFeedback?,
+    importFeedback: (@Composable () -> Unit)?,
     otherDownloadName: String?,
     otherDownloadProgress: CameraMediaTransferProgress?,
     captureTime: String?,
@@ -687,6 +701,7 @@ private fun MediaSaveFeedbackPanel(
             .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        importFeedback?.invoke()
         val status = when (feedback) {
             MediaSaveFeedback.SelectingDestination -> stringResource(R.string.media_save_choose_destination)
             MediaSaveFeedback.Queued -> stringResource(R.string.media_save_queued)
@@ -728,7 +743,7 @@ private fun MediaSaveFeedbackPanel(
 }
 
 @Composable
-private fun MediaSaveProgress(progress: CameraMediaTransferProgress) {
+internal fun MediaSaveProgress(progress: CameraMediaTransferProgress) {
     val total = progress.totalBytes
     if (total != null && total > 0L) {
         LinearProgressIndicator(

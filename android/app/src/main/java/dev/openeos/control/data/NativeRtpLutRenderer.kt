@@ -1,6 +1,8 @@
 package dev.openeos.control.data
 
 import android.graphics.SurfaceTexture
+import android.media.MediaCodec
+import android.media.MediaFormat
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -8,6 +10,7 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES30
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
@@ -17,6 +20,16 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import java.nio.ByteBuffer
 import kotlin.math.roundToInt
+
+// Only the two observed emulator images with the host AVC path. Do not infer a
+// source standard from device names, image dimensions or an incomplete VUI.
+internal fun needsGfxstream709Correction(
+    hardware: String, sdk: Int, decoder: String, color: H264VuiColor,
+    standard: Int?, range: Int?, transfer: Int?,
+): Boolean = hardware == "ranchu" && (sdk == 34 || sdk == 36) && decoder == "c2.goldfish.h264.decoder" &&
+    color == H264VuiColor(fullRange = false, primaries = 1, transfer = 1, matrix = 1) &&
+    standard == MediaFormat.COLOR_STANDARD_BT709 && range == MediaFormat.COLOR_RANGE_LIMITED &&
+    transfer == MediaFormat.COLOR_TRANSFER_SDR_VIDEO
 
 /** MediaCodec -> external texture -> LUT -> the ORIGINAL visible Surface. No bitmap video overlay. */
 internal class NativeRtpLutRenderer(
@@ -42,6 +55,7 @@ internal class NativeRtpLutRenderer(
     private var decoderSurface: Surface? = null
     private val textures = IntArray(2)
     private var program = 0
+    @Volatile private var correctGfxstream709 = false
     private val transform = FloatArray(16)
     private val sampleFramebuffer = IntArray(1)
     private val sampleTexture = IntArray(1)
@@ -50,6 +64,14 @@ internal class NativeRtpLutRenderer(
         (0..1).flatMap { b -> (0..1).flatMap { g -> (0..1).flatMap { r -> listOf(r.toFloat(), g.toFloat(), b.toFloat()) } } }.toFloatArray())
 
     val hasFailed: Boolean get() = broken.get()
+
+    fun outputFormatChanged(codec: MediaCodec, configuration: H264DecoderConfiguration, format: MediaFormat) {
+        if (Build.HARDWARE != "ranchu") return
+        fun field(key: String) = if (format.containsKey(key)) format.getInteger(key) else null
+        correctGfxstream709 = configuration.bitDepthLuma == 8 && configuration.bitDepthChroma == 8 &&
+            needsGfxstream709Correction(Build.HARDWARE, Build.VERSION.SDK_INT, codec.name, configuration.color,
+                field(MediaFormat.KEY_COLOR_STANDARD), field(MediaFormat.KEY_COLOR_RANGE), field(MediaFormat.KEY_COLOR_TRANSFER))
+    }
 
     init {
         handler.post {
@@ -159,6 +181,7 @@ internal class NativeRtpLutRenderer(
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textures[0])
             GLES30.glUniform1i(location("source"), 0)
+            GLES30.glUniform1i(location("correctGfxstream709"), if (correctGfxstream709) 1 else 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, textures[1])
             GLES30.glUniform1i(location("cube"), 1)
@@ -278,6 +301,7 @@ internal class NativeRtpLutRenderer(
             precision highp float;
             precision highp sampler3D;
             uniform samplerExternalOES source;
+            uniform bool correctGfxstream709;
             uniform sampler3D cube;
             uniform int cubeSize;
             uniform vec3 domainMin;
@@ -285,7 +309,17 @@ internal class NativeRtpLutRenderer(
             in highp vec2 uv;
             out vec4 color;
             void main() {
-                vec3 p = clamp((texture(source, uv).rgb-domainMin)/(domainMax-domainMin),0.0,1.0)*float(cubeSize-1);
+                vec3 rgb = texture(source, uv).rgb;
+                if (correctGfxstream709) {
+                    // Undo gfxstream's limited 601 matrix (offsets 0.0625/0.5)
+                    // and decode the same signal as limited 709 before LUT sampling.
+                    float y = dot(rgb, vec3(0.299, 0.587, 0.114));
+                    float cb = (rgb.b-y)/1.772 - 0.5/224.0;
+                    float cr = (rgb.r-y)/1.402 - 0.5/224.0;
+                    rgb = clamp(vec3(y - 0.0625/219.0) +
+                        vec3(1.5748*cr, -0.187324*cb - 0.468124*cr, 1.8556*cb), 0.0, 1.0);
+                }
+                vec3 p = clamp((rgb-domainMin)/(domainMax-domainMin),0.0,1.0)*float(cubeSize-1);
                 ivec3 lo=ivec3(floor(p)); ivec3 hi=min(lo+ivec3(1),ivec3(cubeSize-1)); vec3 t=fract(p);
                 vec3 a=mix(texelFetch(cube,ivec3(lo.x,lo.y,lo.z),0).rgb,texelFetch(cube,ivec3(hi.x,lo.y,lo.z),0).rgb,t.x);
                 vec3 b=mix(texelFetch(cube,ivec3(lo.x,hi.y,lo.z),0).rgb,texelFetch(cube,ivec3(hi.x,hi.y,lo.z),0).rgb,t.x);

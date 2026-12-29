@@ -9,6 +9,10 @@ import java.io.Closeable
 import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** For whole-file downloads only. A player requesting a range has different semantics. */
+internal fun wholeOriginalResponseAdmitted(statusCode: Int, contentRangePresent: Boolean): Boolean =
+    statusCode == 200 && !contentRangePresent
+
 /** A complete HTTP message is not necessarily the complete camera original. */
 internal fun validateOriginalMediaDownload(
     item: CameraMediaItem,

@@ -204,8 +204,8 @@ class AutomaticJpegOriginalTest {
 
     @Test fun onlyExactHttp200WithoutAnyContentRangeFieldCanBeAnOriginal() {
         for (status in listOf(0, 100, 200, 201, 202, 204, 205, 206, 207, 226, 302, 401, 404, 503)) {
-            assertEquals(status == 200, automaticJpegOriginalResponseAdmitted(status, contentRangePresent = false))
-            assertFalse(automaticJpegOriginalResponseAdmitted(status, contentRangePresent = true))
+            assertEquals(status == 200, wholeOriginalResponseAdmitted(status, contentRangePresent = false))
+            assertFalse(wholeOriginalResponseAdmitted(status, contentRangePresent = true))
         }
     }
 

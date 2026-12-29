@@ -159,7 +159,7 @@ internal class SavedJpegHandoffController<S>(
                 throw cancelled
             } catch (failure: Exception) {
                 val issue = when (failure) {
-                    is SavedJpegStagingSpaceException -> CameraImportHandoffIssue.INSUFFICIENT_SPACE
+                    is CameraImportSpaceException -> CameraImportHandoffIssue.INSUFFICIENT_SPACE
                     else -> if (currentId != null) CameraImportHandoffIssue.SOURCE_UNAVAILABLE else CameraImportHandoffIssue.PREPARATION_FAILED
                 }
                 if (owner.owns(lease.token, CameraImportHandoffPhase.PREPARING)) {

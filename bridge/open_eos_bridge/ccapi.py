@@ -4109,7 +4109,9 @@ class CcapiSession:
                         response.close()
                         raise
                 strict_length = None
-                if single_attempt:
+                # A downstream Range is served from the staged original. The camera GET
+                # itself never asks for a range, including on the ordinary fallback path.
+                if single_attempt or 200 <= response.status < 300:
                     try:
                         strict_length = self._strict_media_length(response)
                         if jpeg_validation:
@@ -4129,11 +4131,13 @@ class CcapiSession:
                     except BridgeError:
                         response.close()
                         raise
-                if single_attempt and (response.status != 200 or "content-range" in response.headers):
+                if (single_attempt or 200 <= response.status < 300) and (
+                    response.status != 200 or any(key.casefold() == "content-range" for key in response.headers)
+                ):
                     response.close()
                     raise BridgeError(
                         "CCAPI_MEDIA_DOWNLOAD_FAILED",
-                        f"The single original request returned HTTP {response.status} or partial content.",
+                        f"The original request returned HTTP {response.status} or partial content.",
                         status_code=502,
                         feature=CameraFeature.MEDIA_DOWNLOAD.value,
                         engine=self.engine_name,
@@ -4149,11 +4153,7 @@ class CcapiSession:
                             response.close()
                         continue
                     content_type = content_type or mimetypes.guess_type(name)[0] or "application/octet-stream"
-                    size = (
-                        strict_length if single_attempt and strict_length is not None
-                        else (_positive_int(response.headers.get("content-length"))
-                              or (cached.size_bytes if cached else 0))
-                    )
+                    size = strict_length if strict_length is not None else (cached.size_bytes if cached else 0)
                     if jpeg_validation and size > MAX_ENCODED_BYTES:
                         response.close()
                         raise BridgeError(
@@ -4169,8 +4169,12 @@ class CcapiSession:
                     )
                     item = item.model_copy(update={"size_bytes": size, "content_type": content_type})
 
-                    def stream(active: CcapiStreamResponse = response) -> Iterator[bytes]:
+                    def stream(
+                        active: CcapiStreamResponse = response,
+                        expected: int | None = strict_length,
+                    ) -> Iterator[bytes]:
                         with self._lock:
+                            received = 0
                             try:
                                 while True:
                                     if cancellation is not None:
@@ -4180,9 +4184,22 @@ class CcapiSession:
                                         cancellation.check()
                                     if not chunk:
                                         break
+                                    received += len(chunk)
                                     yield chunk
                                 if cancellation is not None:
                                     cancellation.check()
+                                # Empty is an invalid JPEG; a positive advertised length instead
+                                # proves truncation. Neither case is a successful download.
+                                if jpeg_validation and received == 0 and not expected:
+                                    raise BridgeError(
+                                        "MEDIA_ORIGINAL_JPEG_INVALID", "Original JPEG is empty.",
+                                        status_code=502, feature=CameraFeature.MEDIA_DOWNLOAD.value,
+                                    )
+                                if received == 0 or (expected is not None and received != expected):
+                                    raise BridgeError(
+                                        "MEDIA_LENGTH_MISMATCH", "Camera did not return a complete original.",
+                                        status_code=502, feature=CameraFeature.MEDIA_DOWNLOAD.value,
+                                    )
                                 self._observed.add(CameraFeature.MEDIA_DOWNLOAD)
                             finally:
                                 active.close()
@@ -4527,11 +4544,11 @@ class CcapiSession:
         # dictionary alone may have discarded a conflicting middle value.
         get_all = getattr(getattr(response.body, "headers", None), "get_all", None)
         values = get_all("Content-Length", []) if callable(get_all) else []
-        if not values and "content-length" in response.headers:
-            values = [response.headers["content-length"]]
+        if not values:
+            values = [value for key, value in response.headers.items() if key.casefold() == "content-length"]
         if not values:
             return None
-        if "transfer-encoding" in response.headers:
+        if any(key.casefold() == "transfer-encoding" for key in response.headers):
             raise self._inventory_incomplete("ambiguous response framing")
         tokens = [part.strip(" \t") for value in values for part in value.split(",")]
         if any(not part.isascii() or not part.isdigit() or len(part) > 20 for part in tokens):

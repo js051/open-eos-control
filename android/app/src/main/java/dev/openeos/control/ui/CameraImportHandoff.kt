@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -43,7 +44,6 @@ import java.io.FileOutputStream
 import java.io.OutputStream
 import java.security.DigestOutputStream
 import java.security.MessageDigest
-import java.time.OffsetDateTime
 import java.util.UUID
 
 data class CameraImportHandoffSession(
@@ -65,6 +65,7 @@ data class CameraImportReceiptSummary(
     val duplicates: Int,
     val failed: Int,
     val cancelled: Int,
+    val failedPositions: Set<Int> = emptySet(),
 ) {
     val completed: Int
         get() = imported + duplicates
@@ -72,7 +73,17 @@ data class CameraImportReceiptSummary(
 
 internal object SereinImportIntents {
     fun isAvailable(context: Context, targetPackage: String = CameraImportAndroidIntentV1.OPEN_NEGATIVE_PACKAGE): Boolean =
-        availabilityProbe(targetPackage).resolveActivity(context.packageManager) != null
+        profile(context, targetPackage) != null
+
+    fun profile(context: Context, targetPackage: String): ImportReceiverProfile? {
+        val receiver = context.packageManager.resolveActivity(
+            availabilityProbe(targetPackage), PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_META_DATA,
+        )?.activityInfo ?: return null
+        if (!receiver.exported || !receiver.enabled || receiver.packageName != targetPackage) return null
+        val metadata = receiver.metaData
+        if (metadata?.containsKey(IMPORT_PROFILE_KEY) != true) return parseImportProfile(null)
+        return parseImportProfile(metadata.getString(IMPORT_PROFILE_KEY) ?: return null)
+    }
 
     internal fun availabilityProbe(
         targetPackage: String = CameraImportAndroidIntentV1.OPEN_NEGATIVE_PACKAGE,
@@ -121,43 +132,18 @@ internal class CameraImportHandoffStorage(
         try {
             return withContext(Dispatchers.IO) {
                 currentCoroutineContext().ensureActive()
-                requireSavedJpegStagingSpace(requiredBytes, context.cacheDir.usableSpace, context.cacheDir.canWrite())
+                requireCameraImportSpace(requiredBytes, context.cacheDir.usableSpace, context.cacheDir.canWrite())
                 check(directory.mkdirs()) { "Android could not create a Camera Import staging directory." }
                 created = true
                 var remainingBytes = requiredBytes
                 val staged = originals.mapIndexed { index, original ->
                     currentCoroutineContext().ensureActive()
-                    requireSavedJpegStagingSpace(remainingBytes, context.cacheDir.usableSpace, context.cacheDir.canWrite())
+                    requireCameraImportSpace(remainingBytes, context.cacheDir.usableSpace, context.cacheDir.canWrite())
                     onItem(index, originals.size, original.row.filename)
                     stagePublishedJpeg(directory, reservation.sessionId, original, providerVersion, onProgress)
                         .also { remainingBytes -= original.evidence.byteLength }
                 }
-                val manifest = CameraImportAndroidHandoffManifestV1(
-                    handoffVersion = CAMERA_IMPORT_ANDROID_HANDOFF_VERSION,
-                    contractVersion = CAMERA_IMPORT_CONTRACT_VERSION,
-                    providerId = OPEN_EOS_CAMERA_IMPORT_PROVIDER_ID,
-                    providerVersion = providerVersion,
-                    sessionId = reservation.sessionId,
-                    items = staged.map(StagedItem::handoffItem),
-                )
-                val encoded = CameraImportJsonCodecV1.encodeAndroidHandoffManifest(manifest).toByteArray()
-                require(encoded.size <= SAVED_JPEG_MAX_MANIFEST_BYTES) { "The selected JPEG manifest is too large." }
-                currentCoroutineContext().ensureActive()
-                val manifestFile = File(directory, MANIFEST_FILENAME)
-                writeAtomically(manifestFile, encoded)
-                CameraImportHandoffSession(
-                    sessionId = reservation.sessionId,
-                    manifestUri = contentUri(manifestFile),
-                    representationUris = staged.map(StagedItem::contentUri),
-                    mediaIds = staged.mapTo(linkedSetOf()) { it.handoffItem.descriptor.mediaId },
-                    expectedOriginals = staged.associate {
-                        val descriptor = it.handoffItem.descriptor
-                        descriptor.mediaId to CameraImportOriginalEvidence(
-                            requireNotNull(descriptor.byteLength), requireNotNull(descriptor.sourceChecksum).value,
-                        )
-                    },
-                    itemCount = staged.size,
-                )
+                commitSession(directory, reservation.sessionId, providerVersion, staged)
             }
         } catch (failure: Throwable) {
             // Includes prompt cancellation after IO produced a complete session but before its
@@ -165,6 +151,21 @@ internal class CameraImportHandoffStorage(
             if (created) withContext(NonCancellable + Dispatchers.IO) { cleanup(reservation) }
             throw failure
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun verifyPublished(uri: Uri) {
+        require(uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY && ContentUris.parseId(uri) > 0) {
+            "The saved photo has no valid Gallery handle."
+        }
+        // Query only the exact row this app published; never enumerate Gallery or trust a stale
+        // index size in place of the byte/hash checks on the streamed original.
+        context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null, null)?.use { cursor ->
+            val pending = cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+            check(cursor.count == 1 && cursor.moveToFirst() && pending >= 0 && cursor.getInt(pending) == 0) {
+                "The saved photo is no longer a published Gallery original."
+            }
+        } ?: error("Android could not confirm the saved Gallery original.")
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
@@ -176,42 +177,53 @@ internal class CameraImportHandoffStorage(
         onProgress: (CameraMediaTransferProgress) -> Unit,
     ): StagedItem {
         val uri = original.uri
-        require(uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY && ContentUris.parseId(uri) > 0) {
-            "The saved JPEG has no valid Gallery handle."
+        verifyPublished(uri)
+        val cameraId = sourceCameraId(original.camera)
+        val staged = stageLocal(
+            directory, sessionId, "media-${original.id.value}", "jpg", original.item, original.camera,
+            cameraId, providerVersion, uri, original.evidence, onProgress,
+        )
+        val descriptor = staged.handoffItem.descriptor
+        require(descriptor.mediaKind == CameraImportMediaKind.JPEG && descriptor.mimeType == "image/jpeg") {
+            "Only published JPEG originals can use this handoff."
         }
-        // Query only the exact row this app published; never enumerate Gallery or trust a stale
-        // index size in place of the byte/hash checks on the streamed original.
-        context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null, null)?.use { cursor ->
-            val pending = cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
-            check(cursor.count == 1 && cursor.moveToFirst() && pending >= 0 && cursor.getInt(pending) == 0) {
-                "The saved JPEG is no longer a published Gallery original."
-            }
-        } ?: error("Android could not confirm the saved Gallery original.")
-        val mediaId = "media-${original.id.value}"
-        val temporary = File(directory, "$mediaId.jpg.partial")
-        val destination = File(directory, "$mediaId.jpg")
+        return staged
+    }
+
+    private suspend fun stageLocal(
+        directory: File,
+        sessionId: String,
+        mediaId: String,
+        extension: String,
+        item: CameraMediaItem,
+        camera: CameraInfo,
+        cameraId: String,
+        providerVersion: String,
+        uri: Uri,
+        evidence: CameraImportOriginalEvidence,
+        onProgress: (CameraMediaTransferProgress) -> Unit,
+    ): StagedItem {
+        require(uri.scheme == "content")
+        val temporary = File(directory, "$mediaId.$extension.partial")
+        val destination = File(directory, "$mediaId.$extension")
         currentCoroutineContext().ensureActive()
         context.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(temporary).use { raw ->
                 val output = BufferedOutputStream(raw)
-                copyPublishedJpegOriginal(input, output, original.evidence, onProgress)
+                copyPublishedJpegOriginal(input, output, evidence, onProgress)
                 output.flush()
                 raw.fd.sync()
             }
-        } ?: error("Android could not open the saved Gallery original.")
+        } ?: error("Android could not open the saved original.")
         currentCoroutineContext().ensureActive()
-        check(temporary.renameTo(destination)) { "Android could not commit the staged JPEG." }
-        val identity = sourceIdentity(original.camera)
-        val descriptor = original.item.toImportDescriptor(
-            sessionId = sessionId, mediaId = mediaId, camera = original.camera,
-            opaqueCameraId = identity.cameraId, opaqueStorageId = identity.storageId,
-            providerVersion = providerVersion, byteLength = original.evidence.byteLength,
+        check(temporary.renameTo(destination)) { "Android could not commit the staged original." }
+        val descriptor = item.toImportDescriptor(
+            sessionId = sessionId, mediaId = mediaId, camera = camera,
+            opaqueCameraId = cameraId, opaqueStorageId = item.opaqueStorageId(cameraId),
+            providerVersion = providerVersion, byteLength = evidence.byteLength,
             checksum = CameraImportSourceChecksumV1(CameraImportChecksumAlgorithm.SHA_256,
-                original.evidence.sha256, CameraImportChecksumScope.FULL_ORIGINAL),
+                evidence.sha256, CameraImportChecksumScope.FULL_ORIGINAL),
         )
-        require(descriptor.mediaKind == CameraImportMediaKind.JPEG && descriptor.mimeType == "image/jpeg") {
-            "Only published JPEG originals can use this handoff."
-        }
         val stagedUri = contentUri(destination)
         return StagedItem(CameraImportAndroidHandoffItemV1(descriptor,
             listOf(CameraImportPlatformRepresentationV1(CameraImportRepresentation.ORIGINAL, stagedUri.toString()))), stagedUri)
@@ -224,6 +236,7 @@ internal class CameraImportHandoffStorage(
         onItem: (index: Int, total: Int, name: String) -> Unit,
         onProgress: (CameraMediaTransferProgress) -> Unit,
         reservation: CameraImportStagingReservation = reserveLocalSession(),
+        savedOriginals: Map<String, SavedCameraOriginal> = emptyMap(),
         download: suspend (
             item: CameraMediaItem,
             destination: OutputStream,
@@ -235,53 +248,38 @@ internal class CameraImportHandoffStorage(
         var created = false
         try {
             return withContext(Dispatchers.IO) {
-                val selected = items.distinctBy(CameraMediaItem::id)
+                val selected = items.distinct()
+                require(selected.map { it.id }.toSet().size == selected.size) { "Ambiguous media IDs." }
                 require(selected.isNotEmpty()) { "Camera Import requires at least one media item." }
                 require(selected.size <= CAMERA_IMPORT_MAX_BATCH_ITEMS) {
                     "Camera Import supports at most $CAMERA_IMPORT_MAX_BATCH_ITEMS items per handoff."
                 }
                 currentCoroutineContext().ensureActive()
-                cleanupExpiredSessions(excludedSessionIds = setOf(sessionId))
+                val sizes = selected.map { savedOriginals[it.id]?.publication?.byteLength ?: it.sizeBytes }
+                var remainingBytes = cameraImportBytes(sizes)
+                requireCameraImportSpace(remainingBytes, context.cacheDir.usableSpace, context.cacheDir.canWrite())
                 check(sessionDirectory.mkdirs()) { "Android could not create a Camera Import staging directory." }
                 created = true
-                val sourceIdentity = sourceIdentity(camera)
+                val cameraId = sourceCameraId(camera)
                 val staged = selected.mapIndexed { index, item ->
+                    currentCoroutineContext().ensureActive()
+                    requireCameraImportSpace(remainingBytes, context.cacheDir.usableSpace, context.cacheDir.canWrite())
+                    remainingBytes -= sizes[index] ?: 1L
                     onItem(index, selected.size, item.name)
                     stageItem(
                         sessionDirectory = sessionDirectory,
                         sessionId = sessionId,
                         item = item,
                         camera = camera,
-                        sourceIdentity = sourceIdentity,
+                        cameraId = cameraId,
+                        saved = savedOriginals[item.id],
+                        reservedForOthers = remainingBytes,
                         providerVersion = providerVersion,
                         onProgress = onProgress,
                         download = download,
                     )
                 }
-                val manifest = CameraImportAndroidHandoffManifestV1(
-                    handoffVersion = CAMERA_IMPORT_ANDROID_HANDOFF_VERSION,
-                    contractVersion = CAMERA_IMPORT_CONTRACT_VERSION,
-                    providerId = OPEN_EOS_CAMERA_IMPORT_PROVIDER_ID,
-                    providerVersion = providerVersion,
-                    sessionId = sessionId,
-                    items = staged.map(StagedItem::handoffItem),
-                )
-                val manifestFile = File(sessionDirectory, MANIFEST_FILENAME)
-                writeAtomically(manifestFile, CameraImportJsonCodecV1.encodeAndroidHandoffManifest(manifest).toByteArray())
-                CameraImportHandoffSession(
-                    sessionId = sessionId,
-                    manifestUri = contentUri(manifestFile),
-                    representationUris = staged.map(StagedItem::contentUri),
-                    mediaIds = staged.mapTo(linkedSetOf()) { it.handoffItem.descriptor.mediaId },
-                    expectedOriginals = staged.associate { stagedItem ->
-                        val descriptor = stagedItem.handoffItem.descriptor
-                        descriptor.mediaId to CameraImportOriginalEvidence(
-                            byteLength = requireNotNull(descriptor.byteLength),
-                            sha256 = requireNotNull(descriptor.sourceChecksum).value.lowercase(),
-                        )
-                    },
-                    itemCount = staged.size,
-                )
+                commitSession(sessionDirectory, sessionId, providerVersion, staged)
             }
         } catch (failure: Throwable) {
             // The caller owns this reservation before the job starts. Protect the IO return
@@ -320,18 +318,37 @@ internal class CameraImportHandoffStorage(
         sessionId: String,
         item: CameraMediaItem,
         camera: CameraInfo,
-        sourceIdentity: SourceIdentity,
+        cameraId: String,
+        saved: SavedCameraOriginal?,
+        reservedForOthers: Long,
         providerVersion: String,
         onProgress: (CameraMediaTransferProgress) -> Unit,
         download: suspend (CameraMediaItem, OutputStream, (CameraMediaTransferProgress) -> Unit) ->
             CameraMediaDownloadResult,
     ): StagedItem {
-        val mediaId = "media-${sha256("${sourceIdentity.cameraId}|${item.id}").take(32)}"
+        val storageId = item.opaqueStorageId(cameraId)
+        val mediaId = "media-${sha256("$storageId|${item.id}").take(32)}"
         val filename = item.name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "camera-media" }
         val safeExtension = filename.substringAfterLast('.', "")
             .filter(Char::isLetterOrDigit)
             .lowercase()
             .take(12)
+        if (saved != null) {
+            check(saved.matches(item)) { "The selected original changed." }
+            try {
+                if (saved.gallery) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) verifyPublished(saved.uri)
+                    else throw SavedJpegSourceChangedException()
+                }
+                return stageLocal(sessionDirectory, sessionId, mediaId, safeExtension, item, camera, cameraId,
+                    providerVersion, saved.uri, saved.evidence, onProgress)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Never silently switch to the camera when a previously saved original changed.
+                throw SavedJpegSourceChangedException()
+            }
+        }
         val stagedName = if (safeExtension.isEmpty()) mediaId else "$mediaId.$safeExtension"
         val destination = File(sessionDirectory, stagedName)
         val temporary = File(sessionDirectory, "$stagedName.partial")
@@ -340,7 +357,8 @@ internal class CameraImportHandoffStorage(
             temporary.delete()
             val digest = MessageDigest.getInstance("SHA-256")
             FileOutputStream(temporary).use { rawOutput ->
-                val output = BufferedOutputStream(DigestOutputStream(rawOutput, digest))
+                val budget = context.cacheDir.usableSpace - CAMERA_IMPORT_RESERVE_BYTES - reservedForOthers
+                val output = BufferedOutputStream(CameraImportOutput(DigestOutputStream(rawOutput, digest), budget, item.sizeBytes))
                 val completed = download(item, output, onProgress)
                 output.flush()
                 rawOutput.fd.sync()
@@ -348,10 +366,11 @@ internal class CameraImportHandoffStorage(
                 completed
             }
         }
-        check(result.bytesTransferred == temporary.length()) {
+        check(result.item.id == item.id && result.item.name == item.name &&
+            result.bytesTransferred > 0 && result.bytesTransferred == temporary.length()) {
             "Camera transfer length did not match the staged file for ${item.name}."
         }
-        item.sizeBytes?.let { expected ->
+        listOfNotNull(item.sizeBytes, result.item.sizeBytes).forEach { expected ->
             check(expected == temporary.length()) { "Camera changed the reported size of ${item.name}." }
         }
         check(temporary.renameTo(destination)) { "Android could not commit the staged copy of ${item.name}." }
@@ -365,8 +384,8 @@ internal class CameraImportHandoffStorage(
             sessionId = sessionId,
             mediaId = mediaId,
             camera = camera,
-            opaqueCameraId = sourceIdentity.cameraId,
-            opaqueStorageId = sourceIdentity.storageId,
+            opaqueCameraId = cameraId,
+            opaqueStorageId = storageId,
             providerVersion = providerVersion,
             byteLength = destination.length(),
             checksum = checksum,
@@ -385,6 +404,52 @@ internal class CameraImportHandoffStorage(
         )
     }
 
+    private suspend fun commitSession(
+        directory: File,
+        sessionId: String,
+        providerVersion: String,
+        staged: List<StagedItem>,
+    ): CameraImportHandoffSession {
+        currentCoroutineContext().ensureActive()
+        val items = staged.map(StagedItem::handoffItem)
+        // A single item or several candidates with the same stem do not prove a pair.
+        val pairs = items.groupBy { it.descriptor.captureGroupHint }.filterValues { group ->
+            group.size == 2 && group.map { it.descriptor.mediaKind }.toSet() ==
+                setOf(CameraImportMediaKind.RAW, CameraImportMediaKind.JPEG)
+        }
+        val manifest = CameraImportAndroidHandoffManifestV1(
+            handoffVersion = CAMERA_IMPORT_ANDROID_HANDOFF_VERSION,
+            contractVersion = CAMERA_IMPORT_CONTRACT_VERSION,
+            providerId = OPEN_EOS_CAMERA_IMPORT_PROVIDER_ID,
+            providerVersion = providerVersion,
+            sessionId = sessionId,
+            items = items.map { item ->
+                val descriptor = item.descriptor
+                if (descriptor.captureGroupHint in pairs) item
+                else item.copy(descriptor = descriptor.copy(captureGroupHint = null, captureCorrelationId = null))
+            },
+        )
+        val encoded = CameraImportJsonCodecV1.encodeAndroidHandoffManifest(manifest).toByteArray()
+        require(encoded.size <= CAMERA_IMPORT_MAX_MANIFEST_BYTES) { "The selected manifest is too large." }
+        currentCoroutineContext().ensureActive()
+        val manifestFile = File(directory, MANIFEST_FILENAME)
+        writeAtomically(manifestFile, encoded)
+        val originals = items.associate { item ->
+            val descriptor = item.descriptor
+            descriptor.mediaId to CameraImportOriginalEvidence(
+                requireNotNull(descriptor.byteLength), requireNotNull(descriptor.sourceChecksum).value,
+            )
+        }
+        return CameraImportHandoffSession(
+            sessionId = sessionId,
+            manifestUri = contentUri(manifestFile),
+            representationUris = staged.map(StagedItem::contentUri),
+            mediaIds = originals.keys,
+            expectedOriginals = originals,
+            itemCount = staged.size,
+        )
+    }
+
     private fun contentUri(file: File): Uri = FileProvider.getUriForFile(context, authority, file)
 
     private fun stagingDirectory(sessionId: String): File {
@@ -393,7 +458,7 @@ internal class CameraImportHandoffStorage(
         return directory
     }
 
-    private fun sourceIdentity(camera: CameraInfo): SourceIdentity {
+    private fun sourceCameraId(camera: CameraInfo): String {
         val preferences = context.getSharedPreferences(IDENTITY_PREFERENCES, Context.MODE_PRIVATE)
         val salt = preferences.getString(IDENTITY_SALT_KEY, null) ?: UUID.randomUUID().toString().also { generated ->
             check(preferences.edit().putString(IDENTITY_SALT_KEY, generated).commit()) {
@@ -402,11 +467,7 @@ internal class CameraImportHandoffStorage(
         }
         val source = camera.serial.takeUnless { it.isBlank() || it.equals("unknown", ignoreCase = true) }
             ?: "${camera.manufacturer.orEmpty()}|${camera.model}|${camera.api}"
-        val cameraId = "camera-${sha256("$salt|$source").take(32)}"
-        return SourceIdentity(
-            cameraId = cameraId,
-            storageId = "storage-${sha256("$cameraId|primary").take(32)}",
-        )
+        return "camera-${sha256("$salt|$source").take(32)}"
     }
 
     private fun writeAtomically(destination: File, bytes: ByteArray) {
@@ -422,11 +483,6 @@ internal class CameraImportHandoffStorage(
     private data class StagedItem(
         val handoffItem: CameraImportAndroidHandoffItemV1,
         val contentUri: Uri,
-    )
-
-    private data class SourceIdentity(
-        val cameraId: String,
-        val storageId: String,
     )
 
     companion object {
@@ -474,12 +530,34 @@ internal fun readCameraImportReceiptBatch(
             }
         }
     }
+    val failedIds = batch.receipts.filter { it.outcome == CameraImportOutcome.FAILED }.mapTo(hashSetOf()) { it.mediaId }
     return CameraImportReceiptSummary(
         imported = batch.receipts.count { it.outcome == CameraImportOutcome.IMPORTED },
         duplicates = batch.receipts.count { it.outcome == CameraImportOutcome.DUPLICATE },
-        failed = batch.receipts.count { it.outcome == CameraImportOutcome.FAILED },
+        failed = failedIds.size,
         cancelled = batch.receipts.count { it.outcome == CameraImportOutcome.CANCELLED },
+        failedPositions = expectedSession.mediaIds.withIndex().filter { it.value in failedIds }.mapTo(linkedSetOf()) { it.index },
     )
+}
+
+/** Do not infer a shared card from a display name, a bridge label or a missing folder. */
+internal fun CameraMediaItem.opaqueStorageId(cameraId: String): String {
+    val scope = storageScope?.let { "storage:$it" } ?: folder?.let { "folder:${it.id}" } ?: "item:$id"
+    return "storage-${sha256("$cameraId|$scope").take(32)}"
+}
+
+/** Only a candidate within this selection. It is never an identity or a duplicate check. */
+internal fun CameraMediaItem.companionKey(): String? {
+    val directory = folder?.id?.takeIf(String::isNotBlank) ?: return null
+    val filename = name.substringAfterLast('/').substringAfterLast('\\').lowercase()
+    if (filename.substringAfterLast('.', "") !in setOf("jpg", "jpeg", "cr2", "cr3")) return null
+    val stem = filename.substringBeforeLast('.').takeIf(String::isNotBlank) ?: return null
+    val time = when (val date = parseMediaCaptureDate(captureTime)) {
+        is MediaCaptureDate.OffsetInstant -> date.value.toString()
+        is MediaCaptureDate.Floating -> date.value.toString()
+        else -> return null
+    }
+    return listOf(storageScope.orEmpty(), directory, time, stem).joinToString("") { "${it.length}:$it" }
 }
 
 internal fun CameraMediaItem.toImportDescriptor(
@@ -510,21 +588,21 @@ internal fun CameraMediaItem.toImportDescriptor(
         CameraImportMediaKind.OTHER -> CameraImportCompanionRole.PRIMARY
     }
     val filename = name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "camera-media" }
-    val groupSource = "$opaqueCameraId|${captureTime.orEmpty()}|${filename.substringBeforeLast('.').lowercase()}"
+    val groupId = companionKey()?.let { sha256("$sessionId|$opaqueCameraId|$opaqueStorageId|$it").take(32) }
     return CameraImportMediaDescriptorV1(
         contractVersion = CAMERA_IMPORT_CONTRACT_VERSION,
         providerId = OPEN_EOS_CAMERA_IMPORT_PROVIDER_ID,
         providerVersion = providerVersion,
         sessionId = sessionId,
         mediaId = mediaId,
-        captureCorrelationId = "capture-${sha256(groupSource).take(32)}",
-        capturedAt = captureTime?.let { runCatching { OffsetDateTime.parse(it).toString() }.getOrNull() },
+        captureCorrelationId = groupId?.let { "capture-$it" },
+        capturedAt = (parseMediaCaptureDate(captureTime) as? MediaCaptureDate.OffsetInstant)?.value?.toString(),
         filename = filename,
         mediaKind = kind,
         mimeType = contentType?.substringBefore(';')?.trim()?.takeIf(String::isNotEmpty) ?: mimeTypeFor(extension),
         byteLength = byteLength,
         sourceChecksum = checksum,
-        sourceRevision = "revision-${sha256("$opaqueCameraId|$id|$byteLength|${captureTime.orEmpty()}").take(32)}",
+        sourceRevision = "revision-${sha256("$opaqueStorageId|$id|$byteLength|${checksum.value}").take(32)}",
         cameraId = opaqueCameraId,
         cameraModel = camera.model.ifBlank { "Canon EOS Camera" },
         storageId = opaqueStorageId,
@@ -538,7 +616,7 @@ internal fun CameraMediaItem.toImportDescriptor(
             270 -> 8
             else -> null
         },
-        captureGroupHint = "group-${sha256(groupSource).take(32)}",
+        captureGroupHint = groupId?.let { "group-$it" },
         companionRole = role,
         availableRepresentations = listOf(CameraImportRepresentation.ORIGINAL),
         rangeSupported = true,

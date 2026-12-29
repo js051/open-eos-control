@@ -37,7 +37,7 @@ import dev.openeos.control.data.ConnectionFailureReason
 internal fun ConnectionChoiceSegment(
     firstLabel: String,
     secondLabel: String,
-    firstSelected: Boolean,
+    firstSelected: Boolean?,
     onFirst: () -> Unit,
     onSecond: () -> Unit,
     tag: String,
@@ -46,7 +46,7 @@ internal fun ConnectionChoiceSegment(
         Modifier.fillMaxWidth().height(IntrinsicSize.Min)
             .background(AppSurfaceHigh, RoundedCornerShape(6.dp)).selectableGroup(),
     ) {
-        listOf(Triple(firstLabel, firstSelected, onFirst), Triple(secondLabel, !firstSelected, onSecond))
+        listOf(Triple(firstLabel, firstSelected == true, onFirst), Triple(secondLabel, firstSelected == false, onSecond))
             .forEachIndexed { index, (label, selected, onClick) ->
                 Box(
                     Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp)

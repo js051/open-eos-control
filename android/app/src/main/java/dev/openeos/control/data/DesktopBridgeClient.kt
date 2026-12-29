@@ -1874,6 +1874,9 @@ class DesktopBridgeClient(
                 session?.let(::requireCurrentSession)
                 val body = response.body ?: error("Desktop Bridge returned an empty media response.")
                 if (!response.isSuccessful) throw bridgeError(response.code, body.string(), "Media download", session, revision)
+                check(wholeOriginalResponseAdmitted(response.code, response.headers("Content-Range").isNotEmpty())) {
+                    "Media download requires a complete HTTP 200 response."
+                }
                 val responseLength = body.contentLength().takeIf { it >= 0L }
                 val totalBytes = responseLength ?: item.sizeBytes
                 var bytesTransferred = 0L

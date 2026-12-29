@@ -138,6 +138,8 @@ class DeliveredJpegStore(val capacity: Int = MAX_ENTRIES) {
                 contentType = "image/jpeg",
                 widthPixels = item.widthPixels,
                 heightPixels = item.heightPixels,
+                folder = item.folder,
+                storageScope = item.storageScope,
             ),
             camera = CameraInfo(
                 connected = camera.connected,

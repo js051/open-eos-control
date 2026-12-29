@@ -17,13 +17,18 @@ class OriginalMediaDownloadIntegrityTest(private val bridge: Boolean) {
         fun backends() = listOf(arrayOf(false), arrayOf(true))
     }
 
-    private fun download(size: Long?, bytes: ByteArray, chunked: Boolean = false): Pair<Result<CameraMediaDownloadResult>, ByteArray> = runBlocking {
+    private fun download(
+        size: Long?, bytes: ByteArray, chunked: Boolean = false,
+        status: Int = 200, contentRange: String? = null,
+    ): Pair<Result<CameraMediaDownloadResult>, ByteArray> = runBlocking {
         val server = MockWebServer()
         server.start()
         try {
             val item = CameraMediaItem("synthetic-media-id", "IMG_0001.JPG", "image", sizeBytes = size)
             val output = ByteArrayOutputStream()
             val response = MockResponse().setHeader("Content-Type", "image/jpeg").apply {
+                setResponseCode(status)
+                contentRange?.let { addHeader("Content-Range", it) }
                 if (chunked) setChunkedBody(Buffer().write(bytes), 2) else setBody(Buffer().write(bytes))
             }
             val result = if (bridge) {
@@ -49,6 +54,14 @@ class OriginalMediaDownloadIntegrityTest(private val bridge: Boolean) {
 
     @Test fun selfConsistentHttpBodyShorterThanOriginalFails() {
         assertTrue(download(8, byteArrayOf(1, 2, 3, 4)).first.isFailure)
+    }
+    @Test fun wholeOriginalRejectsPartialOrNonOriginalResponsesBeforeWriting() {
+        val fragment = byteArrayOf(1, 2, 3, 4)
+        for ((status, range) in listOf(206 to "bytes 0-3/19", 206 to null, 200 to "bytes 0-3/19", 201 to null)) {
+            val (result, saved) = download(null, fragment, status = status, contentRange = range)
+            assertTrue("HTTP $status, range=$range", result.isFailure)
+            assertEquals(0, saved.size)
+        }
     }
     @Test fun emptyOriginalWithoutListedSizeFails() {
         assertTrue(download(null, byteArrayOf()).first.isFailure)

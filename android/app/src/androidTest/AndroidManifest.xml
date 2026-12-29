@@ -6,6 +6,8 @@
         <activity
             android:name="dev.openeos.control.handoff.SavedJpegReceiverActivity"
             android:exported="true">
+            <meta-data android:name="dev.openeos.camera_import.capabilities.v1"
+                android:value="formats=jpeg,cr2,cr3;editable=jpeg;maxItems=2" />
             <intent-filter>
                 <action android:name="dev.photo.workflow.action.IMPORT_CAMERA_MEDIA" />
                 <category android:name="android.intent.category.DEFAULT" />

@@ -189,7 +189,7 @@ class CcapiClient(
         .cache(null)
         .addNetworkInterceptor { chain ->
             val response = chain.proceed(chain.request())
-            if (!automaticJpegOriginalResponseAdmitted(response.code, response.headers("Content-Range").isNotEmpty())) {
+            if (!wholeOriginalResponseAdmitted(response.code, response.headers("Content-Range").isNotEmpty())) {
                 // Fail before OkHttp's follow-up interceptor can repeat a 503/Retry-After: 0.
                 // Even a complete-looking JPEG in a 206/201/range response is not an original.
                 response.close()
@@ -1604,6 +1604,8 @@ class CcapiClient(
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Exception) {
+            // OkHttp may signal call.cancel() as an IOException before coroutine cancellation is delivered.
+            currentCoroutineContext().ensureActive()
             if (evidence.responseEvidence() == RecordingResponseEvidence.UNKNOWN) {
                 throw RecordingCommandUnconfirmedException(command, exception)
             }
@@ -3611,6 +3613,9 @@ class CcapiClient(
         return map { path ->
             val kind = path.mediaKind()
             val cached = synchronized(mediaOrderingInfoCache) { mediaOrderingInfoCache[path] }
+            val parent = path.substringBeforeLast('/', "")
+            val folder = if (folders.containsKey(parent)) folders[parent]
+                else path.mediaFolder().also { folders[parent] = it }
             CameraMediaItem(
                 id = path,
                 name = path.substringAfterLast('/'),
@@ -3619,10 +3624,9 @@ class CcapiClient(
                 sizeBytes = cached?.sizeBytes,
                 previewAvailable = path.isCcapiDisplayPreviewPath(),
                 streamAvailable = kind == "video",
-                folder = path.substringBeforeLast('/', "").let { parent ->
-                    if (folders.containsKey(parent)) folders[parent]
-                    else path.mediaFolder().also { folders[parent] = it }
-                },
+                folder = folder,
+                storageScope = folder?.id?.substringAfter("/contents/", "")?.substringBefore('/')
+                    ?.takeIf { it.isNotBlank() }?.let { "ccapi:$it" },
             )
         }
     }
@@ -3857,7 +3861,7 @@ class CcapiClient(
                         continue
                     }
 
-                    if (singleAttempt && !automaticJpegOriginalResponseAdmitted(
+                    if ((singleAttempt || response.isSuccessful) && !wholeOriginalResponseAdmitted(
                             response.code, response.headers("Content-Range").isNotEmpty())) {
                         // Application interceptors can transform a response after the network
                         // interceptor. Recheck before peeking, writing, or reporting progress.

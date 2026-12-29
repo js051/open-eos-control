@@ -81,10 +81,6 @@ internal fun automaticJpegResponseMimeAdmitted(value: String?): Boolean {
 private fun Char.isMimeToken(): Boolean = this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' ||
     this in "!#$%&'*+-.^_`|~"
 
-/** Original delivery is a complete HTTP response, never a range or another successful status. */
-internal fun automaticJpegOriginalResponseAdmitted(statusCode: Int, contentRangePresent: Boolean): Boolean =
-    statusCode == 200 && !contentRangePresent
-
 /** Duplicate declarations fail even if equal. HTTP libraries may already strip field OWS. */
 internal fun automaticJpegResponseHeadersAdmitted(values: List<String>): Boolean =
     values.size <= 1 && automaticJpegResponseMimeAdmitted(values.singleOrNull())

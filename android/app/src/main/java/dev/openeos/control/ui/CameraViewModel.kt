@@ -118,7 +118,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -301,6 +300,8 @@ class CameraViewModel(
     private class LiveViewFrameRead(val job: Job, var stopped: Boolean = false)
     private val liveViewFrameReads = mutableSetOf<LiveViewFrameRead>()
     @Volatile private var cameraSessionGeneration = 0L
+    private val sessionOriginals = SessionOriginals()
+    internal val importReview = CameraImportReview()
     private val mediaPickerRequests = CameraMediaPickerRequests()
     private var cameraStateRevision = 0L
     private val cameraOperationJobs = mutableMapOf<CameraOperation, Job>()
@@ -1101,6 +1102,8 @@ class CameraViewModel(
         val ownedBulbJobs = retireOwnedBridgeBulbJobs()
         mediaUploadAttempt?.cancel()
         cameraSessionGeneration += 1
+        sessionOriginals.reset(cameraSessionGeneration)
+        importReview.retireCamera()
         val disconnectGeneration = cameraSessionGeneration
         val operationJobs = cameraOperationJobs.values.toList() + liveViewReconciliationJobs.toList() + listOfNotNull(foregroundImport)
         cameraOperationJobs.clear()
@@ -2904,6 +2907,7 @@ class CameraViewModel(
         val state = _uiState.value
         if (handoffOwner.state.value.busy || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !state.canEnableForegroundJpegImport(true)) return
         val connection = state.info?.copy() ?: return
+        val publicationGeneration = cameraSessionGeneration
         val appContext = context.applicationContext
         val resolver = appContext.contentResolver
         initializeDownloadHistory(appContext)
@@ -2924,7 +2928,7 @@ class CameraViewModel(
                         // Only an acknowledgement bit persists; no path, URI or enablement does.
                         preferences.edit().putBoolean(KEY_FOREGROUND_IMPORT_CLEANUP_WARNING, true).apply()
                     },
-                    onPublished = { evidence -> recordPublishedJpeg(connection, item, evidence) },
+                    onPublished = { evidence -> recordPublishedPhoto(publicationGeneration, connection, item, evidence) },
                     onPublicationObserverFailure = deliveredJpegStore::markRegistrationUnavailable,
                     requireAutomaticJpeg = true,
                     download = download,
@@ -3150,11 +3154,12 @@ class CameraViewModel(
             withContext(Dispatchers.IO) {
                 val rawOutput = resolver.openOutputStream(destination, "w")
                     ?: throw CameraAppException(CameraAppError.DOWNLOAD_DESTINATION_UNAVAILABLE)
-                BufferedOutputStream(rawOutput).use { stream ->
+                val saved = writeCameraDocument(rawOutput, destination, item) { stream ->
                     repository.downloadMedia(item, stream) { progress -> publishMediaSaveProgress(request, item, progress) }
                 }
                 // Successful close is the SAF checkpoint; no suspension before recording it.
                 download.confirm {
+                    if (saved != null) sessionOriginals.remember(request.generation, item, saved, gallery = false)
                     publishMediaSave(request, item, MediaSaveFeedback.Saved(location))
                     updateMediaSave(request) { it.copy(lastDownloadedMediaName = item.name) }
                 }
@@ -3227,7 +3232,8 @@ class CameraViewModel(
                                 if (destinationTree == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                                     CameraMediaGalleryStore(resolver).save(
                                         camera.model, item, onFinalized,
-                                        onPublished = { evidence -> recordPublishedJpeg(camera, item, evidence) },
+                                        onPublished = { evidence -> recordPublishedPhoto(request.generation, camera, item, evidence) },
+                                        observeAllPhotos = true,
                                         onPublicationObserverFailure = deliveredJpegStore::markRegistrationUnavailable,
                                     ) { output ->
                                         repository.downloadMedia(item, output) { progress -> publishMediaSaveProgress(request, item, progress) }
@@ -3246,10 +3252,11 @@ class CameraViewModel(
                                             destination = createMediaDocument(resolver, requireNotNull(destinationTree), item)
                                             val rawOutput = resolver.openOutputStream(requireNotNull(destination), "w")
                                                 ?: throw CameraAppException(CameraAppError.DOWNLOAD_DESTINATION_UNAVAILABLE)
-                                            BufferedOutputStream(rawOutput).use { output ->
+                                            val saved = writeCameraDocument(rawOutput, requireNotNull(destination), item) { output ->
                                                 repository.downloadMedia(item, output) { progress -> publishMediaSaveProgress(request, item, progress) }
                                             }
                                             finalized.confirm()
+                                            if (saved != null) sessionOriginals.remember(request.generation, item, saved, gallery = false)
                                         }
                                     }
                                 }
@@ -3279,21 +3286,74 @@ class CameraViewModel(
         trackMediaSaveJob(request, job)
     }
 
-    private fun recordPublishedJpeg(camera: CameraInfo, item: CameraMediaItem, evidence: PublishedGalleryOriginal) {
+    private fun recordPublishedPhoto(generation: Long, camera: CameraInfo, item: CameraMediaItem, evidence: PublishedGalleryOriginal) {
+        sessionOriginals.remember(generation, item, evidence, gallery = true)
         // A completed Gallery publication survives disconnect and observer/history failures.
         try { deliveredJpegStore.recordPublished(camera, item, evidence) }
         catch (_: Exception) { runCatching { deliveredJpegStore.markRegistrationUnavailable() } }
     }
 
     internal fun toggleSavedJpeg(id: DeliveredJpegId, selected: Boolean) = savedJpegController.toggle(id, selected)
-    internal fun clearSavedJpegs() = savedJpegController.clear()
+    internal fun clearSavedJpegs() {
+        sessionOriginals.reset(cameraSessionGeneration)
+        savedJpegController.clear()
+    }
     internal fun cancelSavedJpegPreparation() = savedJpegController.cancel()
     internal fun retryCameraImportCleanup() { handoffOwner.retryCleanup() }
 
-    internal fun sendSavedJpegs(context: Context, expectedSelection: Set<DeliveredJpegId>): Boolean =
-        savedJpegController.send(expectedSelection, savedJpegBackend(context),
-            automaticImportActive = foregroundImportOwner != null,
-            sereinAvailable = SereinImportIntents.isAvailable(context.applicationContext, cameraImportTargetPackage))
+    internal fun sendSavedJpegs(context: Context, expectedSelection: Set<DeliveredJpegId>) {
+        val profile = SereinImportIntents.profile(context, cameraImportTargetPackage)
+        val selected = try {
+            deliveredJpegStore.snapshot(expectedSelection)
+        } catch (_: DeliveredJpegSnapshotException) {
+            emptyList()
+        }
+        if (profile == null || selected.isEmpty()) {
+            savedJpegController.send(expectedSelection, savedJpegBackend(context),
+                automaticImportActive = foregroundImportOwner != null, sereinAvailable = profile != null)
+            return
+        }
+        requestImport(context, planCameraImport(selected.map {
+            ImportPhoto(it.item, savedId = it.id, bytes = it.evidence.byteLength)
+        }, profile, generation = null))
+    }
+
+    private fun requestImport(context: Context, plan: CameraImportPlan) {
+        if (handoffOwner.state.value.busy || importReview.state.value != null) return
+        if (plan.requiresReview) importReview.show(plan) else submitImport(context, plan)
+    }
+
+    internal fun confirmCameraImport(context: Context, plan: CameraImportPlan, useSaved: Boolean) {
+        if (plan !== importReview.state.value || plan.current.isEmpty()) return
+        importReview.dismiss()
+        submitImport(context, plan.copy(useSaved = useSaved))
+    }
+
+    private fun submitImport(context: Context, plan: CameraImportPlan) {
+        if (handoffOwner.state.value.busy) return
+        val profile = SereinImportIntents.profile(context, cameraImportTargetPackage)
+        if (plan.generation == null) {
+            val ids = plan.current.mapTo(linkedSetOf()) { requireNotNull(it.savedId) }
+            if (!savedJpegController.send(ids, savedJpegBackend(context),
+                automaticImportActive = foregroundImportOwner != null, sereinAvailable = profile == plan.receiver)) return
+        } else {
+            if (plan.generation != cameraSessionGeneration || profile != plan.receiver) {
+                reportMediaPickerError(context, R.string.serein_review_changed)
+                return
+            }
+            val local = if (plan.useSaved) plan.current.mapNotNull { photo ->
+                photo.local?.let { photo.item.id to it }
+            }.toMap() else emptyMap()
+            val items = plan.current.map(ImportPhoto::item)
+            if ((local.isNotEmpty() && sessionOriginals.candidates(plan.generation, items) != local) ||
+                (profile.byteLimit != null && items.any { it.sizeBytes == null && it.id !in local })) {
+                reportMediaPickerError(context, R.string.serein_review_changed)
+                return
+            }
+            prepareCameraImport(context, items, local)
+        }
+        handoffOwner.state.value.active?.let { importReview.submitted(it.token, plan) }
+    }
 
     internal fun recheckSavedJpeg(context: Context, id: DeliveredJpegId): Boolean =
         savedJpegController.recheck(id, savedJpegBackend(context), automaticImportActive = foregroundImportOwner != null)
@@ -3312,17 +3372,34 @@ class CameraViewModel(
     }
 
     fun openInSerein(context: Context, items: List<CameraMediaItem>) {
+        val generation = cameraSessionGeneration
+        if (handoffOwner.state.value.busy || importReview.state.value != null) return
+        _uiState.update { it.copy(cameraImportSourceId = items.singleOrNull()?.id, lastCameraImportReceiptSummary = null) }
+        val profile = SereinImportIntents.profile(context, cameraImportTargetPackage)
+        if (profile == null) {
+            reportMediaPickerError(context, R.string.serein_not_installed)
+            return
+        }
+        val selected = items.distinct()
+        if (selected.isEmpty() || selected.map { it.id }.toSet().size != selected.size) {
+            reportMediaPickerError(context, R.string.serein_review_changed)
+            return
+        }
+        val originals = sessionOriginals.candidates(generation, selected)
+        requestImport(context, planCameraImport(selected.map { ImportPhoto(it, originals[it.id]) }, profile, generation))
+    }
+
+    private fun prepareCameraImport(
+        context: Context,
+        selectedItems: List<CameraMediaItem>,
+        originals: Map<String, SavedCameraOriginal>,
+    ) {
         val state = _uiState.value
-        val selectedItems = items.distinctBy(CameraMediaItem::id).map { it.copy() }
         if (selectedItems.isEmpty() || state.previewMode || state.isBusy(CameraOperation.MEDIA) ||
             !state.supports(CameraFeature.MEDIA_DOWNLOAD) || mediaDownloadJob != null || foregroundImportOwner != null) return
         val appContext = context.applicationContext
         if (handoffOwner.state.value.busy) {
             _uiState.update { it.copy(error = appContext.getString(R.string.serein_handoff_busy), errorOperation = CameraOperation.MEDIA) }
-            return
-        }
-        if (!SereinImportIntents.isAvailable(appContext, cameraImportTargetPackage)) {
-            _uiState.update { it.copy(error = appContext.getString(R.string.serein_not_installed), errorOperation = CameraOperation.MEDIA) }
             return
         }
         val camera = state.info?.copy() ?: return
@@ -3342,6 +3419,7 @@ class CameraViewModel(
             try {
                 val session = storage.prepare(
                     items = selectedItems, camera = camera, providerVersion = appContext.installedVersionName(),
+                    savedOriginals = originals,
                     reservation = reservation,
                     onItem = { index, total, name ->
                         if (handoffOwner.owns(lease.token, CameraImportHandoffPhase.PREPARING)) updateCamera {
@@ -3360,9 +3438,14 @@ class CameraViewModel(
             } catch (cancelled: CancellationException) {
                 handoffOwner.finish(lease.token, CameraImportHandoffOutcome(issue = CameraImportHandoffIssue.CANCELLED))
                 throw cancelled
-            } catch (_: Exception) {
-                handoffOwner.finish(lease.token, CameraImportHandoffOutcome(issue = CameraImportHandoffIssue.PREPARATION_FAILED))
-                updateCamera { it.copy(error = appContext.getString(R.string.serein_prepare_failed), errorOperation = CameraOperation.MEDIA) }
+            } catch (error: Exception) {
+                val (issue, message) = when (error) {
+                    is CameraImportSpaceException -> CameraImportHandoffIssue.INSUFFICIENT_SPACE to R.string.saved_jpegs_issue_space
+                    is SavedJpegSourceChangedException -> CameraImportHandoffIssue.SOURCE_UNAVAILABLE to R.string.serein_saved_changed
+                    else -> CameraImportHandoffIssue.PREPARATION_FAILED to R.string.serein_prepare_failed
+                }
+                handoffOwner.finish(lease.token, CameraImportHandoffOutcome(issue = issue))
+                updateCamera { it.copy(error = appContext.getString(message), errorOperation = CameraOperation.MEDIA) }
             } finally {
                 updateCamera { it.copy(cameraImportPreparing = false, mediaBatchProgress = null,
                     activeMediaDownloadName = null, mediaDownloadProgress = null) }
@@ -3911,6 +3994,8 @@ class CameraViewModel(
             mediaDeleteControl?.cancel()
             mediaUploadAttempt?.cancel()
             cameraSessionGeneration += 1
+            sessionOriginals.reset(cameraSessionGeneration)
+            importReview.retireCamera()
             cancelDownloadContinuation()
             (cameraOperationJobs.values.toList() + liveViewReconciliationJobs.toList() + listOfNotNull(foregroundImport)).also { jobs ->
                 cameraOperationJobs.clear()
@@ -4477,6 +4562,7 @@ class CameraViewModel(
         val ownedBulbJobs = retireOwnedBridgeBulbJobs()
         mediaUploadAttempt?.cancel()
         cameraSessionGeneration += 1
+        sessionOriginals.reset(cameraSessionGeneration)
         val operationJobs = cameraOperationJobs.values.toList() + liveViewReconciliationJobs.toList() + listOfNotNull(foregroundImport)
         cameraOperationJobs.clear()
         liveViewReconciliationJobs.clear()
@@ -4578,6 +4664,7 @@ class CameraViewModel(
         previousMediaMetadataBatch = mediaMetadataBatch?.retiredMetadataReceipt() ?: previousMediaMetadataBatch,
         mediaDeleteReceipt = null,
         cameraImportPreparing = false,
+        cameraImportSourceId = null,
         pendingCameraImportHandoff = null,
         lastCameraImportReceiptSummary = null,
         liveViewFrameUrl = null,
