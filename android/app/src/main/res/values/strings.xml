@@ -920,6 +920,9 @@
     <string name="reference_title">Shoot with a reference</string>
     <string name="reference_pick">Choose a reference photo</string>
     <string name="reference_replace">Replace photo</string>
+    <string name="reference_from_preview">Use as reference</string>
+    <string name="reference_confirm_preview">Replace the current reference with this preview?</string>
+    <string name="reference_preview_failed">Could not use this preview. Your current reference is unchanged.</string>
     <string name="reference_clear">Remove reference</string>
     <string name="reference_authorize">Use as reference</string>
     <string name="reference_authorize_info">Only use a photo you own or have permission to use as a shooting reference. The public preview will be downloaded for this session.</string>
@@ -928,6 +931,7 @@
     <string name="reference_show">Show reference</string>
     <string name="reference_hide">Hide reference</string>
     <string name="reference_settings">Reference settings</string>
+    <string name="reference_quick_adjust">Overlay and side-by-side controls</string>
     <string name="reference_layer">Overlay</string>
     <string name="reference_compare">Compare</string>
     <string name="reference_opacity">Opacity %1$d%%</string>

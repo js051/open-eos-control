@@ -101,7 +101,7 @@ internal fun ReferenceShortcuts(
                 if (available >= 96.dp) {
                     ToolIconButton(
                         if (expanded) LucideR.drawable.lucide_ic_x else LucideR.drawable.lucide_ic_layers,
-                        stringResource(if (expanded) R.string.dismiss else R.string.reference_settings),
+                        stringResource(if (expanded) R.string.dismiss else R.string.reference_quick_adjust),
                         {
                             display.visible = true
                             expanded = !expanded

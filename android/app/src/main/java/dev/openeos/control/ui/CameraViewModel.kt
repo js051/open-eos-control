@@ -273,6 +273,15 @@ class CameraViewModel(
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(CameraUiState())
     internal val photography = PhotographyWorkflow(viewModelScope)
+    private var mediaBrowse = MediaBrowseSession(MediaMetadataOwner(null, 0L))
+
+    internal fun mediaBrowseFor(state: CameraUiState): MediaBrowseSession {
+        if (!mediaBrowse.owner.matches(state.info, state.mediaSessionGeneration)) {
+            mediaBrowse = MediaBrowseSession(MediaMetadataOwner(state.info, state.mediaSessionGeneration))
+        }
+        return mediaBrowse
+    }
+
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
     // Local display preferences survive camera-session reset and settings dismissal.
     private val cubeLutImporter = CubeLutImporter(viewModelScope) { imported ->

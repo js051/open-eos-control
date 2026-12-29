@@ -670,6 +670,9 @@
     <string name="reference_title">照著拍</string>
     <string name="reference_pick">選取參考照片</string>
     <string name="reference_replace">更換照片</string>
+    <string name="reference_from_preview">照著拍</string>
+    <string name="reference_confirm_preview">要用這張預覽取代目前的參考照片嗎？</string>
+    <string name="reference_preview_failed">無法使用這張預覽，原有參考照片未變更。</string>
     <string name="reference_clear">移除參考照片</string>
     <string name="reference_authorize">用來照著拍</string>
     <string name="reference_authorize_info">僅限自己的作品，或已獲作者同意用於拍攝參考的照片。確認後會讀取公開預覽，僅供這次拍攝使用。</string>
@@ -678,6 +681,7 @@
     <string name="reference_show">顯示參考圖</string>
     <string name="reference_hide">隱藏參考圖</string>
     <string name="reference_settings">參考圖設定</string>
+    <string name="reference_quick_adjust">疊圖與並排調整</string>
     <string name="reference_layer">疊圖</string>
     <string name="reference_compare">並排</string>
     <string name="reference_opacity">不透明度 %1$d%%</string>
