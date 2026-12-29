@@ -52,7 +52,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Production Compose -> ViewModel -> repository -> HTTP original stream -> Android MediaStore.
- * The synthetic camera exposes a new item only after the real shutter request. Display JPEGs
+ * The synthetic camera exposes two same-name items only after the real shutter request. Display JPEGs
  * intentionally differ from originals, so saving a thumbnail/preview cannot satisfy the test.
  * These tests validate neither a physical camera nor an external document-picker provider.
  */
@@ -208,9 +208,11 @@ class CameraPreviewSaveJourneyTest {
             !state.busy && !state.captureReviewLoading && state.captureReviewItem?.id == capturedId &&
                 state.captureReviewStatus == CaptureReviewStatus.IDLE
         }
-        compose.onNodeWithTag("capture-review-status-dialog").assertDoesNotExist()
+        dialogText(failedMessage).assertDoesNotExist()
+        compose.onNodeWithTag("capture-review-retry").assertDoesNotExist()
         assertEquals(reads + 5, camera.mediaReads.get())
-        compose.onNodeWithTag("capture-review-button").assertIsDisplayed().performClick()
+        // A successful retry keeps the chooser open, not the previous failure.
+        chooseNewCapture()
         awaitPreview(capturedId)
         compose.waitUntil(SESSION_TEST_TIMEOUT_MILLIS) { !viewModel.uiState.value.mediaLibraryLoading }
         val item = requireNotNull(viewModel.uiState.value.mediaPreviewItem)
@@ -430,6 +432,7 @@ class CameraPreviewSaveJourneyTest {
             ordinaryResponse(request)
         }
         compose.onNodeWithTag("capture-review-button").performClick()
+        chooseNewCapture()
         assertTrue(gate.entered.await(SESSION_TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
         awaitPreview(capturedId)
         val item = requireNotNull(viewModel.uiState.value.mediaPreviewItem)
@@ -464,6 +467,18 @@ class CameraPreviewSaveJourneyTest {
         }
     }
 
+    private fun chooseNewCapture() {
+        val choices = viewModel.uiState.value.photoReviewChoices
+        assertEquals(listOf(capturedId, sameNameId), choices.map { it.id })
+        assertEquals(listOf(capturedName, capturedName), choices.map { it.name })
+        compose.onNodeWithTag("capture-review-choice-1").assertExists()
+        assertNull(viewModel.uiState.value.mediaPreviewItem)
+        assertTrue(camera.previewReads.isEmpty())
+        assertTrue(camera.originalReads.isEmpty())
+        compose.onNodeWithTag("capture-review-choice-0").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithTag("capture-review-status-dialog").assertDoesNotExist()
+    }
+
     private fun captureAndOpenPreview(): CameraMediaItem {
         assertEquals(previousId, viewModel.uiState.value.captureReviewItem?.id)
         compose.onNodeWithContentDescription(compose.activity.getString(R.string.capture_photo))
@@ -474,6 +489,7 @@ class CameraPreviewSaveJourneyTest {
         }
         assertEquals(1, shutterRequests.get())
         compose.onNodeWithTag("capture-review-button").assertIsDisplayed().performClick()
+        chooseNewCapture()
         awaitPreview(capturedId)
         compose.waitUntil(SESSION_TEST_TIMEOUT_MILLIS) { !viewModel.uiState.value.mediaLibraryLoading }
         val state = viewModel.uiState.value
