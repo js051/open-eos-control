@@ -39,7 +39,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -234,6 +235,7 @@ internal fun MediaFilterBar(
 @Composable
 internal fun MediaGalleryGrid(
     items: List<CameraMediaItem>,
+    gridState: LazyGridState,
     sort: MediaSort,
     displayZone: ZoneId,
     state: CameraUiState,
@@ -248,7 +250,6 @@ internal fun MediaGalleryGrid(
 ) {
     val groups = remember(items, sort, displayZone) { mediaGroupsForDisplay(items, sort, displayZone) }
     val itemIds = remember(items) { items.mapTo(hashSetOf(), CameraMediaItem::id) }
-    val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     val edgeThreshold = with(LocalDensity.current) { 64.dp.toPx() }
     val scrollStep = with(LocalDensity.current) { 44.dp.toPx() }
@@ -338,7 +339,8 @@ internal fun MediaGalleryGrid(
             items(group.items, key = CameraMediaItem::id) { item ->
                 val thumbnailSupported = item.isVisualMedia && state.supports(CameraFeature.MEDIA_THUMBNAIL) &&
                     !state.mediaListingDefersThumbnails && !state.isBusy(CameraOperation.MEDIA) && state.mediaPreviewItem == null
-                DisposableEffect(item.id, thumbnailSupported, state.mediaLibraryLoading) {
+                DisposableEffect(item.id, item.name, item.kind, item.storageScope, item.folder?.id,
+                    item.sizeBytes, item.captureTime, thumbnailSupported, state.mediaLibraryLoading) {
                     if (thumbnailSupported) actions.loadMediaThumbnail(item)
                     onDispose { actions.cancelMediaThumbnail(item) }
                 }
@@ -505,6 +507,7 @@ internal fun MediaViewerDialog(
     onCancelDownload: () -> Unit = {},
     onDownload: () -> Unit = {},
     onOpenInSerein: (() -> Unit)? = null,
+    referenceAction: (@Composable (compact: Boolean) -> Unit)? = null,
     importFeedback: (@Composable () -> Unit)? = null,
     actionsEnabled: Boolean = false,
     onActions: () -> Unit = {},
@@ -515,6 +518,7 @@ internal fun MediaViewerDialog(
     // caller's localized resource context across that boundary, including language changes.
     val resourceContext = LocalContext.current
     val hasSaveFeedback = saveFeedback != null || otherDownloadName != null || importFeedback != null
+    var previewDecoded by remember(item.id, bytes) { mutableStateOf<Boolean?>(null) }
     val captureTime = mediaCaptureTimeLabel(item.captureTime, displayZone, stringResource(R.string.media_time_zone_unknown))
     val size = mediaByteSizeLabel(item.sizeBytes)
     val dimensions = mediaDimensionsLabel(item)
@@ -531,6 +535,7 @@ internal fun MediaViewerDialog(
             ) {
                 val maximumFeedbackHeight = maxHeight * 0.4f
                 val showEditShortcut = maxWidth >= 340.dp
+                val compactReference = hasSaveFeedback || maxWidth < 360.dp || LocalDensity.current.fontScale > 1.2f
                 Column(Modifier.fillMaxSize()) {
                     Row(
                         Modifier.fillMaxWidth().height(76.dp)
@@ -594,11 +599,14 @@ internal fun MediaViewerDialog(
                                 downloadEnabled = downloadEnabled && !downloadBusy,
                                 onDownload = onDownload,
                             )
-                            item.isPhoto && bytes != null -> ZoomableMediaImage(
-                                item = item,
-                                bytes = bytes,
-                                hasBottomMetadata = !hasSaveFeedback && (captureTime != null || technicalDetails != null),
-                            )
+                            item.isPhoto && bytes != null -> key(item.id, bytes) {
+                                ZoomableMediaImage(item, bytes) { previewDecoded = it }
+                                if (previewDecoded == false) {
+                                    Text(stringResource(R.string.media_preview_unavailable), color = AppSubtleText,
+                                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
+                                        textAlign = TextAlign.Center)
+                                }
+                            }
                             loading -> CircularProgressIndicator(
                                 modifier = Modifier.align(Alignment.Center).size(36.dp),
                                 color = AppAccent,
@@ -644,36 +652,44 @@ internal fun MediaViewerDialog(
                                 modifier = Modifier.align(Alignment.CenterEnd),
                             )
                         }
-                        if (!hasSaveFeedback && (captureTime != null || technicalDetails != null)) {
-                            Column(
-                                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                    .background(Color.Black.copy(alpha = 0.76f))
-                                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                captureTime?.let {
-                                    Text(it, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                technicalDetails?.let {
-                                    Text(it, color = Color.White.copy(alpha = 0.72f), maxLines = 1)
+                    }
+                    if (hasSaveFeedback || referenceAction != null || captureTime != null || technicalDetails != null) {
+                        // Measure the footer separately so it cannot cover the image or zoom controls.
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(max = maximumFeedbackHeight)
+                                .background(if (hasSaveFeedback) AppSurface else Color.Black),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (hasSaveFeedback) {
+                                MediaSaveFeedbackPanel(
+                                    item = item,
+                                    feedback = saveFeedback,
+                                    importFeedback = importFeedback,
+                                    otherDownloadName = otherDownloadName,
+                                    otherDownloadProgress = otherDownloadProgress,
+                                    captureTime = captureTime,
+                                    technicalDetails = technicalDetails,
+                                    retryEnabled = downloadEnabled && !downloadBusy,
+                                    onRetry = onDownload,
+                                    onCancel = onCancelDownload,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                Column(
+                                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                                        .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    captureTime?.let {
+                                        Text(it, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    technicalDetails?.let {
+                                        Text(it, color = AppSubtleText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
+                            if (previewDecoded == true) referenceAction?.invoke(compactReference)
                         }
-                    }
-                    if (hasSaveFeedback) {
-                        MediaSaveFeedbackPanel(
-                            item = item,
-                            feedback = saveFeedback,
-                            importFeedback = importFeedback,
-                            otherDownloadName = otherDownloadName,
-                            otherDownloadProgress = otherDownloadProgress,
-                            captureTime = captureTime,
-                            technicalDetails = technicalDetails,
-                            retryEnabled = downloadEnabled && !downloadBusy,
-                            onRetry = onDownload,
-                            onCancel = onCancelDownload,
-                            modifier = Modifier.fillMaxWidth().heightIn(max = maximumFeedbackHeight),
-                        )
                     }
                 }
             }
@@ -761,7 +777,7 @@ internal fun MediaSaveProgress(progress: CameraMediaTransferProgress) {
 private fun ZoomableMediaImage(
     item: CameraMediaItem,
     bytes: ByteArray,
-    hasBottomMetadata: Boolean,
+    onDecoded: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     var scale by remember(bytes) { mutableFloatStateOf(1f) }
@@ -769,10 +785,12 @@ private fun ZoomableMediaImage(
     var viewport by remember(bytes) { mutableStateOf(IntSize.Zero) }
     val imageSize = remember(bytes) { decodeMediaImageSize(bytes) }
     Box(
-        Modifier.fillMaxSize().padding(bottom = if (hasBottomMetadata) 76.dp else 0.dp).clipToBounds().onSizeChanged { viewport = it },
+        Modifier.fillMaxSize().clipToBounds().onSizeChanged { viewport = it },
     ) {
         AsyncImage(
-            model = ImageRequest.Builder(context).data(bytes).crossfade(false).build(),
+            model = remember(context, bytes) { ImageRequest.Builder(context).data(bytes).crossfade(false).build() },
+            onSuccess = { onDecoded(true) },
+            onError = { onDecoded(false) },
             contentDescription = stringResource(R.string.media_preview_content, item.name),
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize()

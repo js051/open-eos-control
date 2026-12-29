@@ -36,6 +36,15 @@ internal fun CameraImportReviewDialog(
 ) {
     val batch = plan.current
     val saved = batch.count { it.local != null }
+    val context = LocalContext.current
+    fun reviewName(photo: ImportPhoto): String {
+        val position = plan.sameNamePositions[photo] ?: return photo.filename
+        val folder = photo.item.folder?.label ?: context.getString(R.string.media_folder_unknown)
+        val time = mediaCaptureTimeLabel(photo.item.captureTime,
+            unknownTimeZoneLabel = context.getString(R.string.media_time_zone_unknown))
+        return context.getString(R.string.serein_review_same_name, position, photo.filename,
+            listOfNotNull(folder, time).joinToString(" · "))
+    }
     var useSaved by remember(plan) { mutableStateOf(plan.useSaved) }
     val sizes = batch.map { if (useSaved || it.savedId != null) it.bytes else it.item.sizeBytes }
     val unknownBytes = sizes.any { it == null }
@@ -56,7 +65,7 @@ internal fun CameraImportReviewDialog(
                 if (plan.excluded.isNotEmpty() && plan.result == null) {
                     Text(stringResource(R.string.serein_review_excluded, plan.excluded.size), color = AppWarning)
                     Text(stringResource(R.string.serein_review_omitted,
-                        plan.excluded.joinToString(limit = 3, truncated = "…") { safeMediaFilename(it.item.name) }))
+                        plan.excluded.joinToString(limit = 3, truncated = "…", transform = ::reviewName)))
                 }
                 if (batch.isNotEmpty()) {
                     if (!plan.receiver.declared) Text(stringResource(R.string.serein_review_unknown))
@@ -77,9 +86,9 @@ internal fun CameraImportReviewDialog(
                     if (plan.generation != null) Text(stringResource(R.string.serein_review_camera, cameraReads))
                     if (unknownBytes) Text(stringResource(R.string.serein_review_size_unknown))
                     else Text(stringResource(R.string.serein_review_size,
-                        Formatter.formatShortFileSize(LocalContext.current, cameraImportBytes(sizes))))
+                        Formatter.formatShortFileSize(context, cameraImportBytes(sizes))))
                     batch.forEach { photo ->
-                        val name = safeMediaFilename(photo.item.name)
+                        val name = reviewName(photo)
                         Text(if (useSaved && photo.local != null) stringResource(R.string.serein_review_saved_label, name) else name)
                     }
                 }

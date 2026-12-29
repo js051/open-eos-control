@@ -45,6 +45,8 @@ internal class ImportPhoto(
     val savedId: DeliveredJpegId? = null,
     val bytes: Long? = local?.publication?.byteLength ?: item.sizeBytes,
 ) {
+    val filename = safeMediaFilename(item.name.substringAfterLast('/').substringAfterLast('\\'))
+    val companionKey = if (savedId == null) item.companionKey() else null
     val format: String? = if (!item.isPhotoMedia) null else when (item.name.substringAfterLast('.', "").lowercase()) {
         "jpg", "jpeg" -> "jpeg"
         "cr2" -> "cr2"
@@ -59,6 +61,8 @@ internal data class CameraImportPlan(
     val batches: List<List<ImportPhoto>>,
     val excluded: List<ImportPhoto>,
     val generation: Long?,
+    val companionIds: Set<String>,
+    val sameNamePositions: Map<ImportPhoto, Int>,
     val position: Int = 0,
     val retry: List<ImportPhoto> = emptyList(),
     val result: CameraImportReceiptSummary? = null,
@@ -66,7 +70,8 @@ internal data class CameraImportPlan(
 ) {
     val current get() = retry.ifEmpty { batches.getOrNull(position).orEmpty() }
     val isRetry get() = retry.isNotEmpty()
-    val requiresReview get() = batches.size != 1 || excluded.isNotEmpty() || current.any { it.local != null } ||
+    val requiresReview get() = batches.size != 1 || excluded.isNotEmpty() || sameNamePositions.isNotEmpty() ||
+        current.any { it.local != null } ||
         (!receiver.declared && (current.size > 1 || current.any { it.format != "jpeg" })) ||
         (receiver.declared && current.any { it.format !in receiver.editable })
 
@@ -86,16 +91,19 @@ internal fun planCameraImport(
     receiver: ImportReceiverProfile,
     generation: Long?,
 ): CameraImportPlan {
-    val pairs = selection.filter { it.savedId == null }.groupBy { it.item.companionKey() }
+    // Resolve ambiguity before filtering or batching. A smaller retry cannot prove a new pairing.
+    val pairs = selection.groupBy { it.companionKey }
         .filter { (key, group) -> key != null && group.size == 2 &&
             group.count { it.format == "jpeg" } == 1 && group.count { it.format == "cr2" || it.format == "cr3" } == 1 }
+    val sameNamePositions = selection.withIndex().groupBy { it.value.filename.lowercase() }.values
+        .filter { it.size > 1 }.flatten().associate { it.value to it.index + 1 }
     val batches = mutableListOf<MutableList<ImportPhoto>>()
     val excluded = mutableListOf<ImportPhoto>()
     val seen = hashSetOf<ImportPhoto>()
     var bytes = 0L
     for (photo in selection) {
         if (!seen.add(photo)) continue
-        val group = if (photo.savedId == null) pairs[photo.item.companionKey()] ?: listOf(photo) else listOf(photo)
+        val group = pairs[photo.companionKey] ?: listOf(photo)
         seen.addAll(group)
         val maxBytes = receiver.byteLimit ?: Long.MAX_VALUE
         if (group.size > receiver.batchLimit || group.any {
@@ -117,7 +125,9 @@ internal fun planCameraImport(
         batches.last().addAll(group)
         bytes += size
     }
-    return CameraImportPlan(receiver, batches, excluded, generation)
+    return CameraImportPlan(receiver, batches, excluded, generation,
+        companionIds = pairs.values.flatten().mapTo(hashSetOf()) { it.item.id },
+        sameNamePositions = sameNamePositions)
 }
 
 /** In-memory review only. The existing handoff owner still owns all files, jobs and grants. */

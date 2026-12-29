@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -69,6 +70,9 @@ fun OpenEosControlApp(
     onWorkshopHandled: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val mediaSession = viewModel.mediaBrowseFor(state)
+    // Keep grid position while the viewfinder replaces the gallery. No view references in the ViewModel.
+    val mediaGrid = key(mediaSession) { rememberLazyGridState() }
     val downloadHistory by viewModel.downloadHistoryState.collectAsStateWithLifecycle()
     val downloadContinuation by viewModel.downloadContinuation.collectAsStateWithLifecycle()
     var showDownloadHistory by rememberSaveable { mutableStateOf(false) }
@@ -310,7 +314,7 @@ fun OpenEosControlApp(
                     if (!state.connected) {
                         ConnectionScreen(state, actions)
                     } else if (state.uiMode == UiMode.MEDIA) {
-                        MediaScreen(state, actions)
+                        MediaScreen(state, actions, mediaSession, mediaGrid) { viewModel.uiState.value }
                     } else if (state.uiMode == UiMode.DEBUG) {
                         DebugScreen(
                             state = state,

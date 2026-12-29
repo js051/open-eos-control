@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.openeos.control.data.CameraInfo
 import dev.openeos.control.data.CameraMediaDownloadResult
+import dev.openeos.control.data.CameraMediaFolder
 import dev.openeos.control.data.CameraMediaItem
 import dev.openeos.control.data.CameraMediaTransferProgress
 import dev.openeos.control.importing.CAMERA_IMPORT_ANDROID_HANDOFF_VERSION
@@ -113,6 +114,46 @@ class CameraImportHandoffInstrumentedTest {
         } finally {
             storage.cleanup(session.sessionId)
         }
+    }
+
+    @Test
+    fun manifestRequiresTheUniqueOriginalPairAndBothCurrentMembers(): Unit = runBlocking {
+        val storage = CameraImportHandoffStorage(context)
+        val receiver = requireNotNull(parseImportProfile("formats=jpeg,cr3;maxItems=2"))
+        fun photo(extension: String) = ImportPhoto(CameraMediaItem(
+            "source-$extension", "DEMO.$extension", "image", sizeBytes = 1,
+            folder = CameraMediaFolder("folder-1", "card1/DCIM"), storageScope = "ccapi:card1",
+            captureTime = "2026-08-21T12:34:56Z",
+        ))
+        suspend fun hints(plan: CameraImportPlan): List<Pair<String?, String?>> {
+            val session = storage.prepare(
+                items = plan.current.map { it.item }, companionIds = plan.companionIds,
+                camera = CameraInfo(true, "Test camera", "unknown", "ccapi"), providerVersion = "0.5.0",
+                onItem = { _, _, _ -> }, onProgress = {},
+            ) { item, output, _ ->
+                output.write(1)
+                CameraMediaDownloadResult(item, 1L, item.contentType)
+            }
+            return try {
+                val json = requireNotNull(context.contentResolver.openInputStream(session.manifestUri))
+                    .bufferedReader().use { it.readText() }
+                CameraImportJsonCodecV1.decodeAndroidHandoffManifest(json).items.map {
+                    it.descriptor.captureGroupHint to it.descriptor.captureCorrelationId
+                }
+            } finally {
+                storage.cleanup(session.sessionId)
+            }
+        }
+        val pair = listOf(photo("CR3"), photo("JPG"))
+        val unique = planCameraImport(pair, receiver, 1L)
+        val grouped = hints(unique)
+        assertEquals(2, grouped.size)
+        assertEquals(grouped.first(), grouped.last())
+        assertTrue(grouped.first().first != null && grouped.first().second != null)
+        val retry = requireNotNull(unique.after(CameraImportReceiptSummary(1, 0, 1, 0, setOf(1))))
+        assertEquals(listOf(null to null), hints(retry))
+        val ambiguous = planCameraImport(pair + photo("JPEG"), receiver, 1L)
+        assertEquals(listOf(null to null, null to null), hints(ambiguous))
     }
 
     @Test

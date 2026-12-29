@@ -2,6 +2,8 @@ package dev.openeos.control.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -62,13 +64,42 @@ import dev.openeos.control.data.CameraMediaTransferProgress
 import java.util.Locale
 import java.time.ZoneId
 
+// A later preview can reuse both the filename and camera item ID. Only accept the visible bytes.
+private fun CameraUiState.canReferencePreview(item: CameraMediaItem, preview: ByteArray): Boolean =
+    connected && uiMode == UiMode.MEDIA && !previewMode && !mediaPreviewLoading &&
+        mediaPreviewItem === item && mediaPreviewBytes === preview && preview.isNotEmpty() &&
+        !isBusy(CameraOperation.MEDIA) && !cameraImportPreparing && mediaSaveFeedback.values.none { it.isPending }
+
+// Retained in memory only. Never put camera IDs, pending commands or selections in the saved state bundle.
+internal class MediaBrowseSession(val owner: MediaMetadataOwner) {
+    val filter = mutableStateOf(MediaFilter.ALL)
+    val sort = mutableStateOf(MediaSort.NEWEST)
+    val selectedIds = mutableStateOf(emptySet<String>())
+    val selectedSnapshots = mutableStateOf(emptyMap<String, CameraMediaItem>())
+    val selectionTokens = mutableStateOf(emptyMap<String, String>())
+}
+
 @Composable
 fun MediaScreen(state: CameraUiState, actions: CameraActions) {
+    MediaScreen(state, actions, session = null, grid = null)
+}
+
+@Composable
+internal fun MediaScreen(
+    state: CameraUiState,
+    actions: CameraActions,
+    session: MediaBrowseSession?,
+    grid: LazyGridState?,
+    currentState: (() -> CameraUiState)? = null,
+) {
     // The owner lives above the keyed content so even a delayed callback from a retired sheet
     // observes the replacement owner rather than its disposed composition's last state.
     val latestState by rememberUpdatedState(state)
     key(MediaScreenSessionKey(state.info, state.mediaSessionGeneration)) {
-        MediaScreenContent(state, actions) { MediaMetadataOwner(latestState.info, latestState.mediaSessionGeneration) }
+        val retained = session?.takeIf { it.owner.matches(state.info, state.mediaSessionGeneration) }
+        val browse = retained ?: remember { MediaBrowseSession(MediaMetadataOwner(state.info, state.mediaSessionGeneration)) }
+        val gridState = grid?.takeIf { retained != null } ?: rememberLazyGridState()
+        MediaScreenContent(state, actions, browse, gridState) { currentState?.invoke() ?: latestState }
     }
 }
 
@@ -79,8 +110,19 @@ private class MediaScreenSessionKey(private val info: CameraInfo?, private val g
 }
 
 @Composable
-private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActions, currentOwner: () -> MediaMetadataOwner) {
-    val sereinEnabled = LocalPhotography.current?.canImport != false
+private fun MediaScreenContent(
+    state: CameraUiState,
+    unownedActions: CameraActions,
+    browse: MediaBrowseSession,
+    gridState: LazyGridState,
+    currentState: () -> CameraUiState,
+) {
+    val photography = LocalPhotography.current
+    val sereinEnabled = photography?.canImport != false
+    val currentOwner = {
+        val latestState = currentState()
+        MediaMetadataOwner(latestState.info, latestState.mediaSessionGeneration)
+    }
     val actionGate = MediaScreenActionGate(MediaMetadataOwner(state.info, state.mediaSessionGeneration), currentOwner)
     // Check the originating screen before the ViewModel/picker can capture the current camera.
     // This also prevents old viewer dismissals and thumbnail disposal from cancelling new work.
@@ -104,17 +146,17 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
     var pendingBatchDelete by remember { mutableStateOf<MediaDeleteSelection?>(null) }
     var activeMetadataItemId by remember { mutableStateOf<String?>(null) }
     var batchMetadataSelection by remember { mutableStateOf<MediaMetadataSelection?>(null) }
-    var mediaFilter by remember { mutableStateOf(MediaFilter.ALL) }
-    var mediaSort by remember { mutableStateOf(MediaSort.NEWEST) }
+    var mediaFilter by browse.filter
+    var mediaSort by browse.sort
     var dateDialogVisible by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
-    var selectedSnapshots by remember { mutableStateOf(emptyMap<String, CameraMediaItem>()) }
-    var selectionTokens by remember { mutableStateOf(emptyMap<String, String>()) }
+    var selectedIds by browse.selectedIds
+    var selectedSnapshots by browse.selectedSnapshots
+    var selectionTokens by browse.selectionTokens
+    val currentItems = remember(state.mediaItems) { state.mediaItems.associateBy(CameraMediaItem::id) }
     fun updateSelection(ids: Set<String>) {
         selectionTokens = ids.associateWith { selectionTokens[it] ?: newMediaDeleteSelectionToken() }
-        val currentItems = state.mediaItems.associateBy(CameraMediaItem::id)
         selectedSnapshots = ids.mapNotNull { id ->
-            (currentItems[id] ?: selectedSnapshots[id])?.let { id to it }
+            (currentItems[id] ?: selectedSnapshots[id])?.let { id to it.selectionSnapshot(selectedSnapshots[id]) }
         }.toMap()
         selectedIds = ids.filterTo(linkedSetOf()) { it in selectedSnapshots }
     }
@@ -148,7 +190,7 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
         state.mediaItems.count { it.captureTime.toMediaDisplayDate(displayZone) == null }
     }
     val displayedIds = remember(displayedItems) { displayedItems.mapTo(hashSetOf(), CameraMediaItem::id) }
-    val loadedIds = state.mediaItems.mapTo(hashSetOf(), CameraMediaItem::id)
+    val loadedIds = currentItems.keys
     val hiddenSelectedCount = selectedIds.count { it in loadedIds && it !in displayedIds }
     val unloadedSelectedCount = selectedIds.count { it !in loadedIds }
     LaunchedEffect(displayedItems) { selectionDrag = null }
@@ -162,6 +204,18 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
     }
     val selectedItems = remember(state.mediaItems, selectedIds) {
         state.mediaItems.filter { it.id in selectedIds }
+    }
+    val replacedIds = remember(selectedItems, selectedSnapshots) {
+        selectedItems.mapNotNullTo(hashSetOf()) { item ->
+            item.id.takeIf { selectedSnapshots[it]?.conflictsWithSource(item) == true }
+        }
+    }
+    if (replacedIds.isNotEmpty()) {
+        LaunchedEffect(replacedIds) {
+            pendingBatchDelete = null
+            batchMetadataSelection = null
+            selectionDrag = null
+        }
     }
     val allDisplayedSelected = displayedItems.isNotEmpty() && displayedItems.all { it.id in selectedIds }
 
@@ -200,6 +254,7 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
         val feedbackForPhoto = state.cameraImportSourceId == item.id
         val importError = state.error.takeIf { state.errorOperation == CameraOperation.MEDIA }
         val importSummary = state.lastCameraImportReceiptSummary
+        val preview = state.mediaPreviewBytes
         MediaViewerDialog(
             item = item,
             displayZone = displayZone,
@@ -249,6 +304,20 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
                 activeMetadataItemId = item.id
             },
             onDismiss = actions.closeMediaPreview,
+            referenceAction = if (photography != null && photography.referenceEnabled && !photography.busy &&
+                item.isPhoto && preview != null && selectedIds.isEmpty() && state.canReferencePreview(item, preview)
+            ) { compact ->
+                key(item.id, preview) {
+                    PreviewReferenceButton(photography, preview, compact) { photo ->
+                        actionGate.dispatch {
+                            if (selectedIds.isEmpty() && currentState().canReferencePreview(item, preview)) {
+                                photography.reference.display(photo)
+                                actions.setUiMode(UiMode.CONTROL)
+                            }
+                        }
+                    }
+                }
+            } else null,
         )
     }
 
@@ -360,7 +429,7 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
                 MediaSelectionTopBar(
                     selectedCount = selectedIds.size,
                     allDisplayedSelected = allDisplayedSelected,
-                    busy = state.isBusy(CameraOperation.MEDIA),
+                    busy = state.isBusy(CameraOperation.MEDIA) || replacedIds.isNotEmpty(),
                     downloadSupported = unloadedSelectedCount == 0 && !state.previewMode && state.supports(CameraFeature.MEDIA_DOWNLOAD),
                     sereinSupported = sereinEnabled && unloadedSelectedCount == 0 && !state.previewMode && state.supports(CameraFeature.MEDIA_DOWNLOAD),
                     metadataSupported =
@@ -492,6 +561,14 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
                     .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp)
                     .testTag("media-save-cleanup-unconfirmed"),
             )
+        }
+        if (replacedIds.isNotEmpty()) {
+            TextButton(
+                onClick = { updateSelection(selectedIds - replacedIds) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("remove-replaced-selection"),
+            ) {
+                Text(stringResource(R.string.media_remove_replaced_selection, replacedIds.size), color = AppWarning)
+            }
         }
         if (hiddenSelectedCount > 0) {
             // Keep the batch scope visible even after scrolling the date/partial-library details.
@@ -758,6 +835,7 @@ private fun MediaScreenContent(state: CameraUiState, unownedActions: CameraActio
             displayedItems.isEmpty() && !state.isBusy(CameraOperation.MEDIA) && !state.mediaLibraryLoading -> MediaMessage(R.string.no_filtered_media)
             else -> MediaGalleryGrid(
                 items = displayedItems,
+                gridState = gridState,
                 sort = mediaSort,
                 displayZone = displayZone,
                 state = state,
