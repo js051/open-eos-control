@@ -76,6 +76,13 @@
 - 版本 PR 的標準版本檔會觸發 Android unit/UI API 34/UI API 36、Camera Import contract、Simulator、Desktop Bridge、Windows standalone 與 iOS App/UI；獨立 `ios-core` job 只有 `ios/OpenEOSCore/**` 或 `.github/workflows/**` 改動才啟動，不能把版本 PR 統稱完整矩陣。Desktop Bridge wheel/source distribution、Windows executable、Camera Import schema ZIP 與 Kotlin JAR 由對應驗證步驟／job 建立，保存為該 run 的 immutable candidate artifacts。
 - `ci-complete` 是唯一 GitHub required check。它逐項驗證受影響 job 必須成功、未受影響 job 必須是 `skipped`；只有它成功才能稱為 PR ready。
 
+### Android 依賴快取
+
+- `main` 是預設分支。`Android host dev validation` 明確允許 `push` 到 `dev` 時由 `setup-gradle` 寫入該分支的快取；以 `dev` 為基底的 PR 使用預設唯讀模式。不要同時啟用 `setup-java` 的 Gradle 快取或另存整個家目錄。
+- Host 沿用單元測試與 APK 建置，另檢查 Android Test AAR metadata 以預熱 UI 相依套件，不啟動模擬器。Robolectric 自行下載的 Android 執行檔在 Actions 改存 Gradle User Home 的 `caches/robolectric`，不快取整個 `~/.m2`。
+- 外掛和一般依賴都保留 `google()`。Actions 優先使用 [Google 的 Maven Central 鏡像](https://docs.cloud.google.com/docs/buildpacks/java)，本機優先使用 Central；找不到模組時再查另一端。Gradle 會跟隨 [metadata 的來源](https://docs.gradle.org/current/userguide/declaring_repositories_basics.html) 下載檔案，已選定來源後的 JAR 失敗不保證切換。Robolectric 的獨立下載器在 Actions 只使用鏡像。
+- 查核時先看 `dev` 的 `Post Set up Gradle` 存檔紀錄，再看下一次 PR 的 `Set up Gradle` 還原紀錄。首次建置、快取被回收或依賴更新仍可能連網；不強制 `--offline`，也不自動重跑測試。
+
 ### Main 接受階段
 
 - `.github/workflows/main.yml` 不重跑完整矩陣。
