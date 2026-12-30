@@ -55,6 +55,20 @@ class WorkshopLinksTest {
         assertFalse(expected.copy(contentId = "other").matchesDocument(doc, 123))
     }
 
+    @Test fun sharedEnvelopeRetainsTheRevisionAndRejectsAmbiguousIdentity() {
+        val envelope = """{"format":"guzzzi.workshop-recipe","schema_version":1,
+            "version_id":"$digest","content":{"content_id":"$contentId","revision":2,
+            "presentation":{"title":{"en":"Morning","zh-TW":"清晨"}}}}"""
+        val bytes = envelope.toByteArray()
+        val result = RecipeReference("envelope", "Morning", digest, bytes.size, contentId, 2)
+        assertEquals(result, selectedRecipe(bytes))
+        assertEquals(result.copy(name = "清晨"), selectedRecipe(bytes, chinese = true))
+        listOf(envelope.replace(contentId, "unrelated"), envelope.replace(digest, "invalid"),
+            envelope.replace("\"revision\":2", "\"revision\":0")).forEach {
+            assertThrows(IllegalArgumentException::class.java) { selectedRecipe(it.toByteArray()) }
+        }
+    }
+
     @Test fun localDocumentsRequireOneBoundedUnambiguousVersion() {
         val bytes = """{"format":"serein.private-style-draft","name":"Trial","schema_version":1,
           "portable_digest":"$digest"}""".toByteArray()

@@ -11,6 +11,20 @@ class ReferenceAdviceTest {
     private val capabilities = requireNotNull(sample.capabilities)
     private val info = ReferenceInfo(iso = 430, seconds = 0.004, aperture = 2.8, autoWhiteBalance = false)
 
+    @Test fun sharingDoesNotCoverTheShutterStopButtonOrReview() {
+        assertTrue(CameraUiState().canPresentPhotographyShare())
+        assertTrue(sample.canPresentPhotographyShare())
+        listOf(
+            sample.copy(status = camera.copy(recording = true)),
+            sample.copy(autofocusHoldState = AutofocusHoldState.HOLDING),
+            sample.copy(pendingOperations = setOf(CameraOperation.CAPTURE)),
+            sample.copy(activeSettingPicker = SettingPicker.ISO),
+            sample.copy(uiMode = UiMode.MEDIA),
+            sample.copy(liveViewStopUnconfirmed = true),
+            sample.copy(foregroundImportOwnerActive = true),
+        ).forEach { assertFalse(it.canPresentPhotographyShare()) }
+    }
+
     @Test fun usesOnlyReportedChoicesAndDoesNotGuessManualWhiteBalance() {
         val rows = referenceAdvice(info, camera, capabilities)
         assertEquals(listOf("400", "1/250", null, null), rows.map { it.option })

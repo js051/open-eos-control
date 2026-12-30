@@ -7,6 +7,23 @@ import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 class AndroidManifestTest {
+    @Test fun temporaryShareTargetsDoNotBecomeTheCameraTaskRoot() {
+        val activities = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+        }.newDocumentBuilder().parse(manifestFile()).getElementsByTagName("activity")
+        val targets = mapOf(".WorkshopShareActivity" to "text/plain", ".RecipeShareActivity" to "application/json")
+        for ((name, mime) in targets) {
+            val activity = (0 until activities.length).map { activities.item(it) }.single {
+                it.attributes.getNamedItemNS(ANDROID_NAMESPACE, "name")?.nodeValue == name
+            } as org.w3c.dom.Element
+            assertEquals("", activity.getAttributeNodeNS(ANDROID_NAMESPACE, "taskAffinity")?.value)
+            assertEquals("true", activity.getAttributeNS(ANDROID_NAMESPACE, "excludeFromRecents"))
+            assertEquals(1, activity.getElementsByTagName("data").length)
+            assertEquals(mime, activity.getElementsByTagName("data").item(0)
+                .attributes.getNamedItemNS(ANDROID_NAMESPACE, "mimeType").nodeValue)
+        }
+    }
+
     @Test
     fun mainActivityKeepsCameraLayoutInTheDevicesNaturalOrientation() {
         val document = DocumentBuilderFactory.newInstance().apply {

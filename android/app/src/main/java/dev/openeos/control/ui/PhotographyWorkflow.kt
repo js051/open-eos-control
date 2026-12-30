@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
+import dev.openeos.control.PhotographyShare
 import dev.openeos.control.R
 import dev.openeos.control.data.PublicWorkshop
 import dev.openeos.control.data.RECIPE_MAX_BYTES
@@ -33,6 +34,13 @@ import kotlinx.coroutines.withContext
 
 internal class SelectedRecipe(val version: RecipeReference, val source: WorkshopPost?, val bytes: ByteArray)
 
+internal sealed interface ShareReview {
+    class ReplaceLink(val link: WorkshopLink) : ShareReview
+    class Recipe(val proposed: SelectedRecipe) : ShareReview
+    data object Reading : ShareReview
+    data object Unreadable : ShareReview
+}
+
 // Only switches persist. Neither the original URLs nor recipe or camera data become preferences.
 internal class PhotographyWorkflow(
     private val scope: CoroutineScope,
@@ -53,6 +61,10 @@ internal class PhotographyWorkflow(
     var post by mutableStateOf<WorkshopPost?>(null)
         private set
     var linkDraft by mutableStateOf("")
+    var showSharedLink by mutableStateOf(false)
+    var shareReview by mutableStateOf<ShareReview?>(null)
+        private set
+    private var readingShare: Job? = null
     var pinned by mutableStateOf<SelectedRecipe?>(null)
         private set
     var error by mutableStateOf<Int?>(null)
@@ -110,6 +122,7 @@ internal class PhotographyWorkflow(
 
     fun enableSerein(value: Boolean) {
         if (!value) {
+            if (shareReview !is ShareReview.ReplaceLink) dismissShare()
             forgetRecipe()
             canImport = false
             canReviewRecipe = false
@@ -120,6 +133,8 @@ internal class PhotographyWorkflow(
 
     fun enableGuzzzi(value: Boolean) {
         if (!value) {
+            if (shareReview is ShareReview.ReplaceLink) dismissShare()
+            showSharedLink = false
             forgetPost()
             linkDraft = ""
             if (reference.photo?.source != null) reference.display(null)
@@ -217,14 +232,77 @@ internal class PhotographyWorkflow(
 
     fun chooseLocalRecipe(context: Context, uri: Uri) {
         if (!serein || pinned != null) return
-        val resolver = context.applicationContext.contentResolver
-        val chinese = context.resources.configuration.locales[0].language == "zh"
-        read(R.string.workshop_bad_file, {
-            require(uri.scheme == "content")
-            val bytes = requireNotNull(resolver.openInputStream(uri)).use { it.readWorkshopBytes(RECIPE_MAX_BYTES) }
-            SelectedRecipe(selectedRecipe(bytes, chinese), null, bytes)
-        }) { pinned = it }
+        val app = context.applicationContext
+        val chinese = context.isChinese()
+        read(R.string.workshop_bad_file, { app.localRecipe(uri, chinese) }) { pinned = it }
     }
+
+    // A new share must not cancel a user-initiated read or replace an unanswered proposal.
+    fun receiveShare(context: Context, share: PhotographyShare): Boolean {
+        if (busy || shareReview != null) return false
+        when (share) {
+            is PhotographyShare.Link -> {
+                if (!guzzzi) return false
+                if (linkDraft.isNotBlank() && WorkshopLink.parse(linkDraft) != share.link) {
+                    shareReview = ShareReview.ReplaceLink(share.link)
+                } else {
+                    revealLink(share.link)
+                }
+            }
+            is PhotographyShare.Recipe -> {
+                if (!serein) return false
+                val app = context.applicationContext
+                val chinese = context.isChinese()
+                shareReview = ShareReview.Reading
+                readingShare = scope.launch {
+                    try {
+                        val result = withContext(Dispatchers.IO) { app.localRecipe(share.uri, chinese) }
+                        ensureActive()
+                        shareReview = ShareReview.Recipe(result)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        ensureActive()
+                        shareReview = ShareReview.Unreadable
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    fun dismissShare() {
+        readingShare?.cancel()
+        readingShare = null
+        shareReview = null
+    }
+
+    fun acceptShare(review: ShareReview) {
+        if (review !== shareReview || busy) return
+        when (review) {
+            is ShareReview.ReplaceLink -> if (guzzzi) revealLink(review.link)
+            is ShareReview.Recipe -> if (serein && pinned?.bytes?.contentEquals(review.proposed.bytes) != true) {
+                forgetRecipe()
+                pinned = review.proposed
+            }
+            else -> return
+        }
+        dismissShare()
+    }
+
+    private fun revealLink(link: WorkshopLink) {
+        if (post?.link != link) forgetPost()
+        linkDraft = link.discussion
+        showSharedLink = true
+    }
+}
+
+private fun Context.isChinese() = resources.configuration.locales[0].language == "zh"
+
+private fun Context.localRecipe(uri: Uri, chinese: Boolean): SelectedRecipe {
+    require(uri.scheme == "content")
+    val bytes = requireNotNull(contentResolver.openInputStream(uri)).use { it.readWorkshopBytes(RECIPE_MAX_BYTES) }
+    return SelectedRecipe(selectedRecipe(bytes, chinese), null, bytes)
 }
 
 internal fun Context.openWorkshopPage(destination: String): Boolean {
