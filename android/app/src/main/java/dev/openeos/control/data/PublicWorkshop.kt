@@ -65,13 +65,17 @@ internal class PublicWorkshop(createClient: () -> OkHttpClient = {
         if (post(source.link) != source) throw WorkshopChanged()
     }
 
-    suspend fun recipe(source: WorkshopPost): ByteArray {
+    suspend fun recipe(source: WorkshopPost): SelectedRecipe {
         val expected = requireNotNull(source.recipe)
         confirmCurrent(source)
         val bytes = get(source.link, "/recipe", expected.bytes, "application/json")
-        if (!expected.matchesDocument(workshopJson(bytes), bytes.size)) throw WorkshopChanged()
+        val document = workshopJson(bytes)
+        if (!expected.matchesDocument(document, bytes.size)) {
+            if (!document.supportedRecipeFormat()) throw WorkshopUnsupportedRecipe()
+            throw WorkshopChanged()
+        }
         confirmCurrent(source)
-        return bytes
+        return SelectedRecipe(expected.withFileFormat(document), source, bytes)
     }
 
     suspend fun authorizedPreview(source: WorkshopPost): ByteArray {

@@ -13,11 +13,12 @@ import dev.openeos.control.PhotographyShare
 import dev.openeos.control.R
 import dev.openeos.control.data.PublicWorkshop
 import dev.openeos.control.data.RECIPE_MAX_BYTES
-import dev.openeos.control.data.RecipeReference
+import dev.openeos.control.data.SelectedRecipe
 import dev.openeos.control.data.WorkshopChanged
 import dev.openeos.control.data.WorkshopLink
 import dev.openeos.control.data.WorkshopPost
 import dev.openeos.control.data.WorkshopUnavailable
+import dev.openeos.control.data.WorkshopUnsupportedRecipe
 import dev.openeos.control.data.readWorkshopBytes
 import dev.openeos.control.data.selectedRecipe
 import dev.openeos.control.importing.CameraImportAndroidIntentV1
@@ -32,11 +33,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal class SelectedRecipe(val version: RecipeReference, val source: WorkshopPost?, val bytes: ByteArray)
-
 internal sealed interface ShareReview {
     class ReplaceLink(val link: WorkshopLink) : ShareReview
-    class Recipe(val proposed: SelectedRecipe) : ShareReview
+    class Recipe(val proposed: SelectedRecipe, val replacing: SelectedRecipe? = null) : ShareReview
     data object Reading : ShareReview
     data object Unreadable : ShareReview
 }
@@ -133,7 +132,9 @@ internal class PhotographyWorkflow(
 
     fun enableGuzzzi(value: Boolean) {
         if (!value) {
-            if (shareReview is ShareReview.ReplaceLink) dismissShare()
+            if (shareReview is ShareReview.ReplaceLink || (shareReview as? ShareReview.Recipe)?.proposed?.source != null) {
+                dismissShare()
+            }
             showSharedLink = false
             forgetPost()
             linkDraft = ""
@@ -174,7 +175,18 @@ internal class PhotographyWorkflow(
 
     fun forgetRecipe() {
         cancel()
-        pinned = null
+        if ((shareReview as? ShareReview.Recipe)?.replacing != null) dismissShare()
+        setRecipe(null)
+    }
+
+    private fun considerSelection(recipe: SelectedRecipe) {
+        val current = pinned
+        if (current == null) setRecipe(recipe) else shareReview = ShareReview.Recipe(recipe, replacing = current)
+    }
+
+    private fun setRecipe(recipe: SelectedRecipe?) {
+        pinned = recipe
+        sentToken = null
         sentRecipe = null
         importedFilename = null
         confirmed = null
@@ -201,6 +213,7 @@ internal class PhotographyWorkflow(
                 error = when (failure) {
                     is WorkshopUnavailable -> R.string.workshop_unavailable
                     is WorkshopChanged -> R.string.workshop_changed
+                    is WorkshopUnsupportedRecipe -> R.string.workshop_version_unsupported
                     is IOException -> if (invalid == R.string.workshop_bad_file || invalid == R.string.reference_unreadable)
                         invalid else R.string.workshop_offline
                     else -> invalid
@@ -224,17 +237,15 @@ internal class PhotographyWorkflow(
     }
 
     fun chooseRecipe(source: WorkshopPost) {
-        if (!serein || !guzzzi || post !== source || source.recipe == null || pinned != null) return
-        read(R.string.workshop_changed, { workshop.recipe(source) }) {
-            pinned = SelectedRecipe(source.recipe, source, it)
-        }
+        if (!serein || !guzzzi || post !== source || source.recipe?.supported != true || busy || shareReview != null) return
+        read(R.string.workshop_changed, { workshop.recipe(source) }, ::considerSelection)
     }
 
     fun chooseLocalRecipe(context: Context, uri: Uri) {
-        if (!serein || pinned != null) return
+        if (!serein || busy || shareReview != null) return
         val app = context.applicationContext
         val chinese = context.isChinese()
-        read(R.string.workshop_bad_file, { app.localRecipe(uri, chinese) }) { pinned = it }
+        read(R.string.workshop_bad_file, { app.localRecipe(uri, chinese) }, ::considerSelection)
     }
 
     // A new share must not cancel a user-initiated read or replace an unanswered proposal.
@@ -281,9 +292,9 @@ internal class PhotographyWorkflow(
         if (review !== shareReview || busy) return
         when (review) {
             is ShareReview.ReplaceLink -> if (guzzzi) revealLink(review.link)
-            is ShareReview.Recipe -> if (serein && pinned?.bytes?.contentEquals(review.proposed.bytes) != true) {
-                forgetRecipe()
-                pinned = review.proposed
+            is ShareReview.Recipe -> {
+                if (!serein || review.replacing != null && pinned !== review.replacing) return
+                if (pinned?.bytes?.contentEquals(review.proposed.bytes) != true) setRecipe(review.proposed)
             }
             else -> return
         }

@@ -27,7 +27,10 @@ class WorkshopReferenceJourneyTest {
 
     @Test fun previewRequiresConsentAndVersionChangesCannotRetargetARecipeOrImport() {
         val digest = "a".repeat(64)
-        val recipe = """{"format":"serein.private-style-draft","schema_version":1,"name":"Trial","portable_digest":"$digest"}""".toByteArray()
+        val recipe = """{"format":"serein.private-style-draft","schema_version":2,"name":"Trial",
+            "payload":{"engine_descriptor":"test-jpeg","luminance_curve":[[0,0],[1000,1000]]},"portable_digest":"$digest"}""".toByteArray()
+        val nextDigest = "b".repeat(64)
+        val nextRecipe = recipe.decodeToString().replace(digest, nextDigest).toByteArray()
         val image = ByteArrayOutputStream().also { output ->
             Bitmap.createBitmap(40, 30, Bitmap.Config.ARGB_8888).apply {
                 compress(Bitmap.CompressFormat.JPEG, 88, output)
@@ -37,6 +40,7 @@ class WorkshopReferenceJourneyTest {
         val paths = CopyOnWriteArrayList<String>()
         val changeDuringTransfer = AtomicBoolean(false)
         val changed = AtomicBoolean(false)
+        val staleDownload = AtomicBoolean(false)
         // Never open a socket, even when the request path is wrong.
         val service = PublicWorkshop {
             OkHttpClient.Builder().addInterceptor { chain ->
@@ -45,24 +49,28 @@ class WorkshopReferenceJourneyTest {
                 check(request.url.query == null && request.header("Authorization") == null && request.header("Cookie") == null)
                 val path = request.url.encodedPath.removePrefix("/api/workshop/v1/posts/Test_1")
                 paths += path
+                val currentDigest = if (changed.get()) nextDigest else digest
                 val payload = when (path) {
                     "" -> """{"post":{"id":"Test_1","status":"approved","contentId":"community:Test_1",
                         "relatedContentId":"software:serein","authorName":"Example","authorProfileId":"m_${"A".repeat(24)}",
                         "title":"Example work","updatedAt":"${if (changed.get()) "new" else "old"}",
-                        "workshop":{"preview":{},"recipe":{"kind":"style","name":"Trial","digest":"$digest","bytes":${recipe.size}}}}}"""
+                        "recipeVersion":{"contentId":"style-$currentDigest","revision":1,"versionId":"$currentDigest","previousVersion":null},
+                        "workshop":{"preview":{},"recipe":{"kind":"style","engine":"test-jpeg","name":"Trial",
+                        "digest":"$currentDigest","bytes":${recipe.size}}}}}"""
                         .toResponseBody("application/json".toMediaType())
                     "/preview/after" -> {
                         if (changeDuringTransfer.get()) changed.set(true)
                         image.toResponseBody("image/jpeg".toMediaType())
                     }
-                    "/recipe" -> recipe.toResponseBody("application/json".toMediaType())
+                    "/recipe" -> (if (changed.get() && !staleDownload.get()) nextRecipe else recipe)
+                        .toResponseBody("application/json".toMediaType())
                     else -> error("Unexpected workshop request")
                 }
                 Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(payload).build()
             }.build()
         }
         val flow = PhotographyWorkflow(compose.activity.lifecycleScope, service)
-        flow.linkDraft = "https://guzzzi.com/workshop?post=Test_1&reply=original"
+        flow.linkDraft = "https://guzzzi.com/feed?post=Test_1&reply=original"
         val ctx = compose.activity
         compose.setContent {
             MaterialTheme(colorScheme = OpenEosColorScheme) {
@@ -72,10 +80,11 @@ class WorkshopReferenceJourneyTest {
         fun action(label: Int) = compose.onNodeWithText(ctx.getString(label)).performScrollTo().performClick()
         fun settle() = compose.waitUntil(8_000) { !flow.busy }
         assertTrue(paths.isEmpty())
-        action(R.string.workshop_check)
+        action(R.string.workshop_check_feed)
         settle()
         val source = requireNotNull(flow.post)
         assertEquals(flow.linkDraft, source.link.discussion)
+        assertEquals("https://guzzzi.com/workshop?post=Test_1", source.workshopUrl)
         action(R.string.reference_authorize)
         compose.onNodeWithText(ctx.getString(R.string.cancel)).performClick()
         compose.waitForIdle()
@@ -96,6 +105,8 @@ class WorkshopReferenceJourneyTest {
         settle()
         val pin = requireNotNull(flow.pinned)
         assertArrayEquals(recipe, pin.bytes)
+        assertEquals(2, pin.version.styleSchema)
+        assertEquals(1, pin.version.revision)
         assertNull(flow.recipeFor(earlier))
         val current = earlier.copy()
         compose.runOnIdle {
@@ -112,6 +123,34 @@ class WorkshopReferenceJourneyTest {
         assertEquals(R.string.workshop_changed, flow.error)
         assertSame(first, flow.reference.photo)
         assertSame(pin, flow.recipeFor(current))
+        action(R.string.workshop_check_feed)
+        settle()
+        val next = requireNotNull(flow.post)
+        compose.runOnIdle {
+            assertEquals(nextDigest, next.recipe?.digest)
+            staleDownload.set(true)
+            flow.chooseRecipe(next)
+        }
+        settle()
+        assertEquals(R.string.workshop_changed, flow.error)
+        assertNull(flow.shareReview)
+        assertSame(pin, flow.recipeFor(current))
+        compose.runOnIdle {
+            staleDownload.set(false)
+            flow.chooseRecipe(next)
+        }
+        settle()
+        compose.runOnIdle {
+            val comparison = flow.shareReview as ShareReview.Recipe
+            assertSame(pin, comparison.replacing)
+            assertSame(pin, flow.recipeFor(current))
+            assertArrayEquals(nextRecipe, comparison.proposed.bytes)
+            flow.acceptShare(comparison)
+        }
+        assertArrayEquals(nextRecipe, flow.pinned?.bytes)
+        assertNull(flow.recipeFor(current))
+        assertNull(flow.importedFilename)
+        assertSame(first, flow.reference.photo)
         compose.runOnIdle { flow.enableGuzzzi(false) }
         assertNull(flow.reference.photo)
         assertNull(flow.pinned)
