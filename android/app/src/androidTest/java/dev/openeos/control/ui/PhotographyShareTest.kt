@@ -137,6 +137,16 @@ class PhotographyShareTest {
             assertSame(pinned, flow.recipeFor(receipt))
             assertSame(ShareReview.Unreadable, offer("{}"))
             compose.runOnIdle { flow.dismissShare() }
+            file.writeText(next)
+            compose.runOnIdle { flow.chooseLocalRecipe(ctx, uri) }
+            compose.waitUntil(5_000) { !flow.busy }
+            compose.runOnIdle {
+                val local = flow.shareReview as ShareReview.Recipe
+                assertSame(pinned, local.replacing)
+                assertArrayEquals(next.toByteArray(), local.proposed.bytes)
+                flow.dismissShare()
+                assertSame(pinned, flow.recipeFor(receipt))
+            }
             val cancelled = offer(next)
             compose.runOnIdle { flow.dismissShare() }
             val replacement = offer(next)

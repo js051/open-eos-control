@@ -362,12 +362,12 @@ internal fun OpenEosControlApp(
                     onDismiss = { showPhotographyTools = false })
             }
             // Keep the underlying tools, scroll position and draft alive while reviewing another share.
-            if (showShareReview && !handoff.busy && review == null) {
-                viewModel.photography.shareReview?.let { candidate ->
-                    SharedPhotographyReview(viewModel.photography, candidate) { useLink ->
-                        showShareReview = false
-                        if (useLink) showPhotographyTools = true
-                    }
+            val candidate = viewModel.photography.shareReview
+            val comparing = showPhotographyTools && candidate is ShareReview.Recipe && candidate.replacing != null
+            if (candidate != null && (showShareReview || comparing) && !handoff.busy && review == null) {
+                SharedPhotographyReview(viewModel.photography, candidate) { useLink ->
+                    showShareReview = false
+                    if (useLink) showPhotographyTools = true
                 }
             }
             if (showSavedJpegs) {

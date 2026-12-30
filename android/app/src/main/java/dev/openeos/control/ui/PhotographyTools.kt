@@ -31,7 +31,9 @@ import dev.openeos.control.WorkshopShareActivity
 import dev.openeos.control.setShareTargetVisible
 import dev.openeos.control.data.ProductPage
 import dev.openeos.control.data.RecipeReference
+import dev.openeos.control.data.SelectedRecipe
 import dev.openeos.control.data.WorkshopLink
+import dev.openeos.control.data.WorkshopPost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -163,9 +165,11 @@ internal fun PhotographyTools(
                                 if (!workflow.canImport) Text(stringResource(R.string.serein_not_installed), color = AppSubtleText)
                                 if (pinned != null) {
                                     PinnedRecipe(workflow, pinned, ::open)
-                                } else if (workflow.canReviewRecipe) {
-                                    PhotographyAction(stringResource(R.string.workshop_choose_local),
-                                        LucideR.drawable.lucide_ic_folder, enabled = !workflow.busy) {
+                                }
+                                if (workflow.canReviewRecipe) {
+                                    val choose = if (pinned == null) R.string.workshop_choose_local else R.string.workshop_choose_another
+                                    PhotographyAction(stringResource(choose), LucideR.drawable.lucide_ic_folder,
+                                        enabled = !workflow.busy && !transferring && workflow.shareReview == null) {
                                         try {
                                             recipePicker.launch(arrayOf("application/json"))
                                         } catch (_: android.content.ActivityNotFoundException) {
@@ -262,7 +266,8 @@ private fun WorkshopSource(workflow: PhotographyWorkflow, open: (String) -> Unit
         return
     }
     if (link.workshopPost != null) {
-        PhotographyAction(stringResource(R.string.workshop_check), LucideR.drawable.lucide_ic_search, enabled = !workflow.busy) {
+        val check = if (link.fromFeed) R.string.workshop_check_feed else R.string.workshop_check
+        PhotographyAction(stringResource(check), LucideR.drawable.lucide_ic_search, enabled = !workflow.busy) {
             focus.clearFocus()
             workflow.check(link)
         }
@@ -274,23 +279,55 @@ private fun WorkshopSource(workflow: PhotographyWorkflow, open: (String) -> Unit
         if (author == null) Text(post.author, color = AppSubtleText)
         else PhotographyAction(stringResource(R.string.workshop_author, post.author)) { open(author.original) }
         AuthorizedReference(workflow, post)
-        val recipe = post.recipe
-        if (recipe != null && workflow.canReviewRecipe) {
-            RecipeLabel(recipe)
-            if (recipe.kind !in setOf("style", "jpeg-lut", "envelope")) {
-                Text(stringResource(R.string.workshop_version_unsupported), color = AppSubtleText)
-            } else if (workflow.pinned == null) {
-                PhotographyAction(stringResource(R.string.workshop_pin), LucideR.drawable.lucide_ic_pin,
-                    enabled = !workflow.busy) { workflow.chooseRecipe(post) }
-            }
-        }
+        if (workflow.serein) WorkshopRecipe(workflow, post)
     }
-    PhotographyAction(stringResource(if (link.postId == null) R.string.workshop_profile else R.string.workshop_origin)) {
-        open(link.original)
+    val label = when {
+        link.postId == null -> R.string.workshop_profile
+        link.fromFeed && post == null -> R.string.workshop_open_feed
+        else -> R.string.workshop_origin
     }
+    PhotographyAction(stringResource(label)) { open(post?.workshopUrl ?: link.original) }
     if (link.replyId != null) {
         PhotographyAction(stringResource(R.string.workshop_thread)) { open(link.discussion) }
+    } else if (link.fromFeed && post != null) {
+        PhotographyAction(stringResource(R.string.workshop_open_feed)) { open(link.original) }
     }
+}
+
+@Composable
+private fun WorkshopRecipe(flow: PhotographyWorkflow, post: WorkshopPost) {
+    val recipe = post.recipe ?: return
+    val current = flow.pinned
+    val selected = current?.source == post
+    if (selected) Text(stringResource(R.string.workshop_pinned), color = AppAccent)
+    RecipeLabel(if (selected) requireNotNull(current).version else recipe)
+    if (!recipe.supported) {
+        Text(stringResource(R.string.workshop_version_unsupported), color = AppSubtleText)
+        return
+    }
+    if (!flow.canReviewRecipe) {
+        if (flow.showSharedLink) Text(stringResource(R.string.workshop_receiver), color = AppSubtleText)
+        return
+    }
+    if (selected) {
+        if (flow.showSharedLink) ReviewRecipeAction(flow, requireNotNull(current))
+        return
+    }
+    val label = if (current == null) R.string.workshop_pin else R.string.workshop_compare
+    PhotographyAction(stringResource(label), LucideR.drawable.lucide_ic_pin, enabled = !flow.busy && flow.shareReview == null) {
+        flow.chooseRecipe(post)
+    }
+}
+
+@Composable
+private fun RecipeComparison(current: RecipeReference?, proposed: RecipeReference) {
+    if (current != null) {
+        Text(stringResource(R.string.workshop_pinned), color = AppSubtleText)
+        RecipeLabel(current)
+        HorizontalDivider(color = AppBorder)
+        Text(stringResource(R.string.workshop_new_recipe), color = AppSubtleText)
+    }
+    RecipeLabel(proposed)
 }
 
 @Composable
@@ -327,15 +364,7 @@ internal fun SharedPhotographyReview(flow: PhotographyWorkflow, review: ShareRev
                         Text(stringResource(R.string.workshop_shared_link), color = AppSubtleText)
                         Text(review.link.discussion)
                     }
-                    is ShareReview.Recipe -> {
-                        if (current != null && !same) {
-                            Text(stringResource(R.string.workshop_pinned), color = AppSubtleText)
-                            RecipeLabel(current.version)
-                            HorizontalDivider(color = AppBorder)
-                            Text(stringResource(R.string.workshop_shared_recipe), color = AppSubtleText)
-                        }
-                        RecipeLabel(review.proposed.version)
-                    }
+                    is ShareReview.Recipe -> RecipeComparison(current?.version?.takeUnless { same }, review.proposed.version)
                 }
             }
         },
@@ -347,7 +376,11 @@ internal fun SharedPhotographyReview(flow: PhotographyWorkflow, review: ShareRev
                     flow.acceptShare(review)
                     onClose(review is ShareReview.ReplaceLink)
                 }, modifier = Modifier.testTag("photography-share-confirm")) {
-                    Text(stringResource(if (review is ShareReview.Recipe) R.string.workshop_keep_recipe else R.string.workshop_use_link))
+                    Text(stringResource(when {
+                        review is ShareReview.ReplaceLink -> R.string.workshop_use_link
+                        current != null -> R.string.workshop_use_new_recipe
+                        else -> R.string.workshop_keep_recipe
+                    }))
                 }
             }
         },
@@ -364,7 +397,12 @@ private fun RecipeLabel(version: RecipeReference) {
     val short = version.digest.take(12)
     val identity = version.revision?.let { stringResource(R.string.workshop_version, it, short) } ?: short
     Text(version.name, color = AppText, fontWeight = FontWeight.SemiBold)
-    Text(identity, color = AppSubtleText, style = MaterialTheme.typography.bodySmall)
+    val detail = when (version.styleSchema) {
+        2 -> stringResource(R.string.workshop_luminance, identity)
+        3 -> stringResource(R.string.workshop_point_curves, identity)
+        else -> identity
+    }
+    Text(detail, color = AppSubtleText, style = MaterialTheme.typography.bodySmall)
     if (version.kind == "jpeg-lut") Text(stringResource(R.string.workshop_missing_lut), color = AppWarning)
 }
 
@@ -376,7 +414,13 @@ private fun PinnedRecipe(flow: PhotographyWorkflow, recipe: SelectedRecipe, open
     }
     RecipeLabel(recipe.version)
     if (flow.guzzzi && recipe.source != null) {
-        PhotographyAction(stringResource(R.string.workshop_origin)) { open(recipe.source.link.discussion) }
+        val source = recipe.source
+        PhotographyAction(stringResource(R.string.workshop_origin)) { open(source.workshopUrl) }
+        if (source.link.replyId != null) {
+            PhotographyAction(stringResource(R.string.workshop_thread)) { open(source.link.discussion) }
+        } else if (source.link.fromFeed) {
+            PhotographyAction(stringResource(R.string.workshop_open_feed)) { open(source.link.original) }
+        }
     }
     if (flow.canReviewRecipe) ReviewRecipeAction(flow, recipe)
 }
