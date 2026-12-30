@@ -213,6 +213,11 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     enableAssertions = unitRuntimeProfile.getValue("assertions") == "enabled"
     systemProperty("kotlinx.coroutines.debug", unitRuntimeProfile.getValue("kotlinx.coroutines.debug"))
     systemProperty("kotlinx.coroutines.stacktrace.recovery", unitRuntimeProfile.getValue("kotlinx.coroutines.stacktrace.recovery"))
+    if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
+        // Robolectric downloads Android runtimes outside Gradle's dependency resolver.
+        systemProperty("robolectric.dependency.repo.url", providers.gradleProperty("openEosCentralMirror").get())
+        systemProperty("maven.repo.local", gradle.gradleUserHomeDir.resolve("caches/robolectric"))
+    }
     // Existing CI runs this standard task. A supplemental JVM cannot label itself Gradle acceptance.
     val unitVariant = Regex("test(.+)UnitTest").matchEntire(name)?.groupValues?.get(1)
     if (unitVariant != null) {

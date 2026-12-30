@@ -89,6 +89,9 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+        with:
+          # The default branch is main. Seed the base-branch cache for PRs targeting dev.
+          cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
 
       - name: Prepare Gradle wrapper
         run: chmod +x gradlew
@@ -96,8 +99,8 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest
 
-      - name: Build pull-request debug APK
-        run: ./gradlew :app:assembleDebug
+      - name: Build debug APK and warm Android test dependencies
+        run: ./gradlew :app:assembleDebug :app:checkDebugAndroidTestAarMetadata
 
       - name: Smoke-test pull-request APK signer verification
         shell: bash
