@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.openeos.control.PhotographyShare
 import dev.openeos.control.R
 import dev.openeos.control.data.LiveViewSize
 import dev.openeos.control.data.LiveViewSource
@@ -61,13 +62,13 @@ private val handoffReturnSaver = listSaver<CameraImportReturnKey?, String>(
 )
 
 @Composable
-fun OpenEosControlApp(
+internal fun OpenEosControlApp(
     viewModel: CameraViewModel = viewModel(),
     controlRotationDegrees: Float = 0f,
     animateControlRotation: Boolean = true,
     systemAutoRotationEnabled: Boolean = false,
-    incomingWorkshop: String? = null,
-    onWorkshopHandled: () -> Unit = {},
+    incomingShare: PhotographyShare? = null,
+    onShareHandled: (PhotographyShare) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val mediaSession = viewModel.mediaBrowseFor(state)
@@ -78,6 +79,12 @@ fun OpenEosControlApp(
     var showDownloadHistory by rememberSaveable { mutableStateOf(false) }
     var showSavedJpegs by rememberSaveable { mutableStateOf(false) }
     var showPhotographyTools by rememberSaveable { mutableStateOf(false) }
+    var showShareReview by rememberSaveable { mutableStateOf(false) }
+
+    fun openPhotography() {
+        if (viewModel.photography.shareReview != null) showShareReview = true else showPhotographyTools = true
+    }
+
     val savedJpegs by viewModel.savedJpegState.collectAsStateWithLifecycle()
     val handoff by viewModel.cameraImportHandoffState.collectAsStateWithLifecycle()
     val review by viewModel.importReview.state.collectAsStateWithLifecycle()
@@ -144,18 +151,20 @@ fun OpenEosControlApp(
             viewModel.photography.refreshReceivers(context.applicationContext, viewModel.cameraImportTargetPackage)
         }
     }
-    LaunchedEffect(incomingWorkshop) {
-        if (incomingWorkshop == null) return@LaunchedEffect
+    LaunchedEffect(incomingShare) {
+        val share = incomingShare ?: return@LaunchedEffect
         val flow = viewModel.photography
-        if (flow.guzzzi) {
-            flow.forgetPost()
-            flow.linkDraft = incomingWorkshop
-            if (!state.busy && !state.recordingStopAvailable && !handoff.busy && review == null &&
-                state.mediaPreviewItem == null && state.activeSettingPicker == null && !showSavedJpegs && !showDownloadHistory
-            ) showPhotographyTools = true
-            else android.widget.Toast.makeText(context, R.string.workshop_in_tools, android.widget.Toast.LENGTH_LONG).show()
+        if (!flow.receiveShare(context, share)) {
+            android.widget.Toast.makeText(context, R.string.workshop_share_declined, android.widget.Toast.LENGTH_LONG).show()
+        } else if (viewModel.uiState.value.canPresentPhotographyShare() &&
+            !viewModel.cameraImportHandoffState.value.busy && viewModel.importReview.state.value == null &&
+            !showHandoffNotice && !showSavedJpegs && !showDownloadHistory && downloadContinuation == null
+        ) {
+            openPhotography()
+        } else {
+            android.widget.Toast.makeText(context, R.string.workshop_in_tools, android.widget.Toast.LENGTH_LONG).show()
         }
-        onWorkshopHandled()
+        onShareHandled(share)
     }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.setAppForeground(true) }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.setAppForeground(false) }
@@ -175,7 +184,7 @@ fun OpenEosControlApp(
         enterOfflinePreview = viewModel::enterOfflinePreview,
         openDownloadHistory = { showDownloadHistory = true },
         openSavedJpegs = { showSavedJpegs = true },
-        openPhotography = { showPhotographyTools = true },
+        openPhotography = ::openPhotography,
         connect = {
             viewModel.rememberConnection(context)
             viewModel.connect()
@@ -351,6 +360,15 @@ fun OpenEosControlApp(
             if (showPhotographyTools) {
                 PhotographyTools(viewModel.photography, state, actions, transferring = handoff.busy || review != null,
                     onDismiss = { showPhotographyTools = false })
+            }
+            // Keep the underlying tools, scroll position and draft alive while reviewing another share.
+            if (showShareReview && !handoff.busy && review == null) {
+                viewModel.photography.shareReview?.let { candidate ->
+                    SharedPhotographyReview(viewModel.photography, candidate) { useLink ->
+                        showShareReview = false
+                        if (useLink) showPhotographyTools = true
+                    }
+                }
             }
             if (showSavedJpegs) {
                 SavedJpegDialog(

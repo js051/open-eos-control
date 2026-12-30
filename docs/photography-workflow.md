@@ -36,6 +36,7 @@ This is a plan, not a list of shipped features. Reviewing and saving the origina
 
 ### 3. Guzzzi links: from edit to original work and product services
 
+- **Android share targets:** Share a single compatible JSON recipe from the editor to Open EOS Control and confirm its version for this session. A shared file is not a public work or permission to publish. Share a canonical work or reply link separately to review its origin. Both targets can be disabled independently. See the [Android walkthrough and evidence](validation/android-photography-tools.zh-TW.md).
 - Try a specific recipe version on the user's photo in the editor. Cancel restores the draft; only confirmation changes the edit. Saving an edit, favoriting a post, saving a recipe version and publishing are separate decisions. Confirm the output, recipe, equipment details and audience individually. Never preselect originals, drafts, GPS or device identifiers for publication.
 - Start with verifiable public links to original works and product help. Add feedback, voting, status and version notifications only where supported. Diagnostics require separate preview and consent. Prompt for sign-in only for member actions. Never pass sign-in credentials between apps.
 - **Acceptance:** Both entry points reach the same work and discussion. A new author release must not substitute a different recipe version. Withdrawal, offline use, cancelled sign-in and broken links must not redirect to another work, change local photos or prevent shooting.

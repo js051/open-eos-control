@@ -6,6 +6,7 @@ private const val WEB = "https://guzzzi.com"
 private const val PRODUCT = "open-eos-control"
 private const val ID = "[a-zA-Z0-9_-]{1,80}"
 private val PROFILE = Regex("m_[a-zA-Z0-9_-]{24}")
+private val CONTENT_ID = Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 private val WORK = Regex("""https://guzzzi[.]com/(workshop|community)[?]post=($ID)(?:(?:&reply=|#reply-)($ID))?""")
 private val MEMBER = Regex("""https://guzzzi[.]com/(workshop|community)[?]member=($PROFILE)""")
 
@@ -91,9 +92,7 @@ internal fun parseWorkshopPost(link: WorkshopLink, response: JSONObject): Worksh
         val kind = summary.label("kind")
         val version = post.optJSONObject("recipeVersion")
         if (version != null && (kind != "envelope" || version.opt("versionId") != digest)) throw WorkshopChanged()
-        val contentId = version?.label("contentId")?.also {
-            require(it.matches(Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")))
-        }
+        val contentId = version?.label("contentId")?.also { require(CONTENT_ID.matches(it)) }
         RecipeReference(kind, summary.label("name", 80), digest, summary.integer("bytes", RECIPE_MAX_BYTES),
             contentId, version?.integer("revision", 1_000_000))
     }
@@ -132,7 +131,8 @@ internal fun selectedRecipe(bytes: ByteArray, chinese: Boolean = false): RecipeR
             val content = json.getJSONObject("content")
             val titles = content.getJSONObject("presentation").getJSONObject("title")
             RecipeReference("envelope", titles.label(if (chinese) "zh-TW" else "en", 80),
-                json.label("version_id"), bytes.size, content.label("content_id"), content.integer("revision", 1_000_000))
+                json.label("version_id"), bytes.size, content.label("content_id").also { require(CONTENT_ID.matches(it)) },
+                content.integer("revision", 1_000_000))
         }
         else -> throw IllegalArgumentException()
     }

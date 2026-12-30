@@ -26,6 +26,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.composables.icons.lucide.R as LucideR
 import dev.openeos.control.R
+import dev.openeos.control.RecipeShareActivity
+import dev.openeos.control.WorkshopShareActivity
+import dev.openeos.control.setShareTargetVisible
 import dev.openeos.control.data.ProductPage
 import dev.openeos.control.data.RecipeReference
 import dev.openeos.control.data.WorkshopLink
@@ -33,6 +36,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 internal val LocalPhotography = staticCompositionLocalOf<PhotographyWorkflow?> { null }
+
+internal fun CameraUiState.canPresentPhotographyShare() =
+    !busy && !recordingStopAvailable && pendingRecordingCommand == null && !needsShutterDisconnectWarning() && !needsLiveViewStopRecovery &&
+        !recordingDisconnectWarning && !connectionTeardownPending && !awaitingPhotoReview &&
+        !foregroundImportOwnerActive && mediaPreviewItem == null && activeSettingPicker == null && uiMode != UiMode.MEDIA
 
 @Composable
 internal fun RecipeAfterImport(summary: CameraImportReceiptSummary) {
@@ -83,11 +91,19 @@ internal fun PhotographyTools(
     fun open(destination: String) {
         workflow.error = if (context.openWorkshopPage(destination)) null else R.string.workshop_error_open
     }
-    var support by rememberSaveable { mutableStateOf(false) }
+    val sharedLink = workflow.showSharedLink && workflow.guzzzi
+    var support by rememberSaveable(sharedLink) { mutableStateOf(false) }
     fun close() {
-        if (support) support = false else {
-            workflow.cancel()
-            onDismiss()
+        when {
+            sharedLink -> {
+                workflow.cancel()
+                workflow.showSharedLink = false
+            }
+            support -> support = false
+            else -> {
+                workflow.cancel()
+                onDismiss()
+            }
         }
     }
     Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -95,12 +111,23 @@ internal fun PhotographyTools(
             Box(Modifier.fillMaxSize().background(AppBackground).safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
                 Column(Modifier.widthIn(max = 600.dp).fillMaxSize().padding(horizontal = 20.dp).testTag("photography-tools")) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (support || sharedLink) {
+                            ToolIconButton(LucideR.drawable.lucide_ic_arrow_left, stringResource(R.string.back),
+                                ::close, testTag = "photography-back")
+                        }
                         Text(
-                            stringResource(if (support) R.string.workshop_services else R.string.photography_tools),
+                            stringResource(when {
+                                sharedLink -> R.string.workshop_shared_link
+                                support -> R.string.workshop_services
+                                else -> R.string.photography_tools
+                            }),
                             style = MaterialTheme.typography.titleLarge, color = AppText, modifier = Modifier.weight(1f),
                         )
-                        ToolIconButton(if (support) LucideR.drawable.lucide_ic_arrow_left else LucideR.drawable.lucide_ic_x,
-                            stringResource(R.string.dismiss), ::close, testTag = "photography-close")
+                        ToolIconButton(LucideR.drawable.lucide_ic_x, stringResource(R.string.dismiss), {
+                            workflow.cancel()
+                            workflow.showSharedLink = false
+                            onDismiss()
+                        }, testTag = "photography-close")
                     }
                     if (workflow.busy) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -112,7 +139,11 @@ internal fun PhotographyTools(
                         Text(stringResource(res), color = AppWarning, modifier = Modifier.padding(vertical = 6.dp)
                             .testTag("photography-error"))
                     }
-                    if (support) {
+                    if (sharedLink) {
+                        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
+                            WorkshopSource(workflow, ::open)
+                        }
+                    } else if (support) {
                         Column(Modifier.verticalScroll(rememberScrollState())) {
                             for ((page, label) in serviceLabels) {
                                 PhotographyAction(stringResource(label)) { open(page.url(chinese)) }
@@ -123,7 +154,10 @@ internal fun PhotographyTools(
                             ReferenceSetup(workflow, state, actions, ::close)
                             HorizontalDivider(color = AppBorder)
                             IntegrationSwitch(R.string.integrate_serein, workflow.serein, "serein-switch",
-                                enabled = !transferring, onToggle = workflow::enableSerein)
+                                enabled = !transferring) { enabled ->
+                                workflow.enableSerein(enabled)
+                                context.setShareTargetVisible(RecipeShareActivity::class.java, enabled)
+                            }
                             if (workflow.serein) {
                                 val pinned = workflow.pinned
                                 if (!workflow.canImport) Text(stringResource(R.string.serein_not_installed), color = AppSubtleText)
@@ -145,7 +179,7 @@ internal fun PhotographyTools(
                             HorizontalDivider(color = AppBorder)
                             IntegrationSwitch(R.string.integrate_guzzzi, workflow.guzzzi, "guzzzi-switch") { enabled ->
                                 workflow.enableGuzzzi(enabled)
-                                dev.openeos.control.WorkshopShareActivity.setVisible(context, enabled)
+                                context.setShareTargetVisible(WorkshopShareActivity::class.java, enabled)
                             }
                             if (workflow.guzzzi) {
                                 PhotographyAction(stringResource(R.string.workshop_open)) { open(ProductPage.WORKSHOP.url(chinese)) }
@@ -209,7 +243,7 @@ private fun WorkshopSource(workflow: PhotographyWorkflow, open: (String) -> Unit
             workflow.linkDraft = it.take(321)
         },
         label = { Text(stringResource(R.string.workshop_link)) },
-        singleLine = true,
+        maxLines = 5,
         enabled = !workflow.busy,
         modifier = Modifier.fillMaxWidth().testTag("workshop-link"),
         trailingIcon = if (input.isNotEmpty()) {
@@ -217,6 +251,7 @@ private fun WorkshopSource(workflow: PhotographyWorkflow, open: (String) -> Unit
                 ToolIconButton(LucideR.drawable.lucide_ic_x, stringResource(R.string.workshop_forget), {
                     workflow.forgetPost()
                     workflow.linkDraft = ""
+                    workflow.showSharedLink = false
                 })
             }
         } else null,
@@ -256,6 +291,72 @@ private fun WorkshopSource(workflow: PhotographyWorkflow, open: (String) -> Unit
     if (link.replyId != null) {
         PhotographyAction(stringResource(R.string.workshop_thread)) { open(link.discussion) }
     }
+}
+
+@Composable
+internal fun SharedPhotographyReview(flow: PhotographyWorkflow, review: ShareReview, onClose: (useLink: Boolean) -> Unit) {
+    val proposed = (review as? ShareReview.Recipe)?.proposed
+    val current = flow.pinned
+    val same = remember(proposed, current) {
+        proposed != null && current != null && current.bytes.contentEquals(proposed.bytes)
+    }
+    fun close() {
+        flow.dismissShare()
+        onClose(false)
+    }
+    AlertDialog(
+        modifier = Modifier.testTag("photography-share-review"),
+        onDismissRequest = ::close,
+        title = {
+            Text(stringResource(when {
+                review is ShareReview.ReplaceLink -> R.string.workshop_replace_link
+                same -> R.string.workshop_recipe_selected
+                current != null && proposed != null -> R.string.workshop_replace_recipe
+                else -> R.string.workshop_shared_recipe
+            }))
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (review) {
+                    ShareReview.Reading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    ShareReview.Unreadable -> Text(stringResource(R.string.workshop_bad_file))
+                    is ShareReview.ReplaceLink -> {
+                        Text(stringResource(R.string.workshop_current_link), color = AppSubtleText)
+                        Text(flow.linkDraft)
+                        HorizontalDivider(color = AppBorder)
+                        Text(stringResource(R.string.workshop_shared_link), color = AppSubtleText)
+                        Text(review.link.discussion)
+                    }
+                    is ShareReview.Recipe -> {
+                        if (current != null && !same) {
+                            Text(stringResource(R.string.workshop_pinned), color = AppSubtleText)
+                            RecipeLabel(current.version)
+                            HorizontalDivider(color = AppBorder)
+                            Text(stringResource(R.string.workshop_shared_recipe), color = AppSubtleText)
+                        }
+                        RecipeLabel(review.proposed.version)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (same || review == ShareReview.Unreadable) {
+                TextButton(onClick = ::close) { Text(stringResource(R.string.done)) }
+            } else if (review != ShareReview.Reading) {
+                TextButton(enabled = !flow.busy, onClick = {
+                    flow.acceptShare(review)
+                    onClose(review is ShareReview.ReplaceLink)
+                }, modifier = Modifier.testTag("photography-share-confirm")) {
+                    Text(stringResource(if (review is ShareReview.Recipe) R.string.workshop_keep_recipe else R.string.workshop_use_link))
+                }
+            }
+        },
+        dismissButton = {
+            if (!same && review != ShareReview.Unreadable) {
+                TextButton(onClick = ::close) { Text(stringResource(R.string.cancel)) }
+            }
+        },
+    )
 }
 
 @Composable
