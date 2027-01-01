@@ -135,6 +135,9 @@ data class CanonEosLiveViewData(
 
 object CanonEosPtp {
     const val VENDOR_EXTENSION_ID = 0x0000000BL
+    private const val MICROSOFT_EXTENSION_ID = 0x00000006L
+    private val canonManufacturer = Regex("""Canon(?:[ .]Inc\.?)?""", RegexOption.IGNORE_CASE)
+    private val eosModel = Regex("""(?:Canon )?EOS \S.*""", RegexOption.IGNORE_CASE)
     const val VIEWFINDER_REQUEST_BYTES = 0x00200000L
     const val VIEWFINDER_NOT_READY_RESPONSE = 0xA102
     const val MOVIE_RECORD_TARGET_NONE = 0L
@@ -242,7 +245,14 @@ object CanonEosPtp {
         CanonEosEventCode.REQUEST_OBJECT_TRANSFER_64_LFN,
     )
 
-    fun isCanonEos(info: PtpDeviceInfo): Boolean = info.vendorExtensionId == VENDOR_EXTENSION_ID
+    // Some EOS bodies advertise the Microsoft extension. Keep that raw ID for diagnostics;
+    // the shared extension alone is never evidence that Canon vendor operations are safe.
+    fun isCanonEos(info: PtpDeviceInfo): Boolean = when (info.vendorExtensionId) {
+        VENDOR_EXTENSION_ID -> true
+        MICROSOFT_EXTENSION_ID -> info.usbVendorId == CANON_USB_VENDOR_ID &&
+            canonManufacturer.matches(info.manufacturer.trim()) && eosModel.matches(info.model.trim())
+        else -> false
+    }
 
     fun supportsRemotePreparation(info: PtpDeviceInfo): Boolean =
         isCanonEos(info) && remotePreparationOperations.all(info::supports)

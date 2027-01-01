@@ -349,6 +349,10 @@ data class LiveViewCapabilities(
     }
 }
 
+// Preserve the optional PTP revision prefix without accepting arbitrary provider text.
+private val numericDeviceVersion = Regex("""(?:[0-9]{1,2}-)?[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}""")
+internal fun String?.numericCameraVersion(): String? = this?.takeIf(numericDeviceVersion::matches)
+
 data class CameraInfo(
     val connected: Boolean,
     val model: String,
@@ -452,6 +456,10 @@ data class CameraDiscoveryAttempt(
     val truncated: Boolean = false,
 )
 
+enum class UsbRemoteGate { UNRECOGNIZED, MISSING_OPERATIONS, PREPARATION_UNCONFIRMED, PREPARED }
+
+data class UsbRemoteEvidence(val vendorExtensionId: Long, val gate: UsbRemoteGate)
+
 data class CameraCapabilityEvidence(
     val source: String = "unknown",
     val protocolVersions: List<String> = emptyList(),
@@ -460,6 +468,7 @@ data class CameraCapabilityEvidence(
     val observedFeatures: Set<CameraFeature> = emptySet(),
     val discoveryTrace: List<CameraDiscoveryAttempt> = emptyList(),
     val truncated: Boolean = false,
+    val usbRemote: UsbRemoteEvidence? = null,
 )
 
 const val MAX_CAPABILITY_EVIDENCE_ITEMS = 256

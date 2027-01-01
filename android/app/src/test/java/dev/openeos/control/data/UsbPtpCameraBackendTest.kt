@@ -2493,6 +2493,38 @@ class UsbPtpCameraBackendTest {
     }
 
     @Test
+    fun eosUsingMicrosoftExtensionPreservesWireIdentityAndRequiresBoundCanonUsbVendor() = runTest {
+        for (vendorId in listOf(CANON_USB_VENDOR_ID, 0x1234)) {
+            val transport = CanonEosScriptedTransport(microsoftExtension = true)
+            val backend = UsbPtpCameraBackend(
+                CameraConnection.AndroidUsbPtp("SYNTHETIC", vendorId),
+                PtpTransportFactory { transport },
+            )
+            backend.initialize()
+            val capabilities = backend.capabilities()
+            assertTrue(capabilities.evidence.protocolVersions.contains("vendor 0x00000006/100"))
+            assertEquals("3-1.0.0", backend.info().deviceVersion)
+            assertEquals(
+                UsbRemoteEvidence(6L, if (vendorId == CANON_USB_VENDOR_ID) UsbRemoteGate.PREPARED else UsbRemoteGate.UNRECOGNIZED),
+                capabilities.evidence.usbRemote,
+            )
+            assertTrue(backend.status().rawTransportJson.contains("\"vendorExtensionId\":\"0x00000006\""))
+            assertFalse(CameraFeature.LIVE_VIEW in backend.observedFeatures())
+            if (vendorId == CANON_USB_VENDOR_ID) {
+                assertTrue(capabilities.matrix.supports(CameraFeature.LIVE_VIEW))
+                assertTrue(capabilities.matrix.supports(CameraFeature.STILL_CAPTURE))
+                backend.startLiveView(LiveViewRequest())
+                assertArrayEquals(CANON_LIVE_VIEW_JPEG, backend.liveViewFrame(cacheKey = 1).bytes)
+            } else {
+                assertFalse(capabilities.matrix.supports(CameraFeature.LIVE_VIEW))
+                assertFalse(capabilities.matrix.supports(CameraFeature.STILL_CAPTURE))
+                assertTrue(transport.sentContainers.none { it.code in 0x9100..0x91FF })
+            }
+            backend.close()
+        }
+    }
+
+    @Test
     fun canonEosVendorOperationsProvideCaptureFocusAndJpegLiveViewWhenAdvertised() = runTest {
         val transport = CanonEosScriptedTransport(advertiseRecordingRead = true)
         val backend = UsbPtpCameraBackend(
@@ -4999,6 +5031,7 @@ class UsbPtpCameraBackendTest {
         private val requireActiveRemoteReleaseReceipt: Boolean = false,
         private var gateNextHalfRemotePressResponse: Boolean = false,
         private val advertiseMediaBrowser: Boolean = false,
+        private val microsoftExtension: Boolean = false,
         private val closeFailure: Throwable? = null,
         private var loseNextAutofocusResponse: Boolean = false,
         private val rejectedAutofocusOperations: MutableSet<Int> = mutableSetOf(),
@@ -5078,6 +5111,7 @@ class UsbPtpCameraBackendTest {
                             advertiseTextMetadata || advertiseLensName,
                             advertiseRecordingRead,
                             advertiseMediaBrowser,
+                            microsoftExtension,
                         ),
                     )
                     incoming += ok(transaction)
@@ -5862,9 +5896,10 @@ class UsbPtpCameraBackendTest {
             advertiseTextMetadata: Boolean = false,
             advertiseRecordingRead: Boolean = false,
             advertiseMediaBrowser: Boolean = false,
+            microsoftExtension: Boolean = false,
         ): ByteArray = Writer().apply {
             u16(100)
-            u32(CanonEosPtp.VENDOR_EXTENSION_ID)
+            u32(if (microsoftExtension) 6L else CanonEosPtp.VENDOR_EXTENSION_ID)
             u16(100)
             string("")
             u16(0)
@@ -5922,8 +5957,8 @@ class UsbPtpCameraBackendTest {
             u16Array(emptyList())
             u16Array(listOf(PtpObjectFormat.EXIF_JPEG))
             u16Array(listOf(PtpObjectFormat.EXIF_JPEG))
-            string("Canon.Inc")
-            string("Canon EOS R6 Mark III")
+            string(if (microsoftExtension) "Canon Inc." else "Canon.Inc")
+            string(if (microsoftExtension) "Canon EOS 5D Mark III" else "Canon EOS R6 Mark III")
             string("3-1.0.0")
             string("TEST-SERIAL-0001")
         }.bytes()
