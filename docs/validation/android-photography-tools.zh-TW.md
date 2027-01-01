@@ -6,7 +6,8 @@
 
 在連線畫面點圖層圖示；連線後從「更多設定」進入「攝影工具」。停用 Serein 會隱藏原檔交接和 JSON 分享入口，不移除已存照片；停用 Guzzzi 會清除社群來源並關閉文字分享入口，仍可使用本機配方和照片。
 
-- 產品支援開啟[產品說明與驗證](https://guzzzi.com/software/open-eos-control?platform=android#bp-validation)、[回饋](https://guzzzi.com/feedback?product=open-eos-control&platform=android)、[討論](https://guzzzi.com/community?content=software%3Aopen-eos-control)、[問題追蹤](https://github.com/js051/open-eos-control/issues)、[開發預覽版](https://github.com/js051/open-eos-control/releases)或網站的通知設定。說明與回饋清單帶入 Android 平台，新回報表單仍須確認平台。登入與訂閱留在網站，App 不附加照片、診斷、憑證或相機資訊。
+- 不論是否啟用整合，從「Open EOS Control 支援」都能找到[私人支援、公開回饋與隱私](../compatibility-reports.zh-TW.md)、[產品說明與驗證](https://guzzzi.com/software/open-eos-control?platform=android#bp-validation)、[GitHub 議題清單](https://github.com/js051/open-eos-control/issues)和[開發預覽版](https://github.com/js051/open-eos-control/releases)。尚未連線時也能直接點問號。連結不附加照片、診斷、憑證或相機資訊；分享技術摘要要另外查看和確認。
+- [公開回饋清單](https://guzzzi.com/feedback?product=open-eos-control&platform=android)帶入產品和平台，新增表單及登入後仍須核對欄位。只有啟用工作坊才顯示[社群討論](https://guzzzi.com/community?content=software%3Aopen-eos-control)和通知設定；登入與訂閱留在網站。
 - 從 [Serein 工作坊](https://guzzzi.com/workshop)、[動態](https://guzzzi.com/feed)或共用社群貼上／分享原作、指定回覆或作者的正式連結。只接受 HTTPS、固定主機與明確的內容識別；收到連結不自動請求內容。
 - 工作坊選「查詢公開作品」，動態選「查詢工作坊原作」，才會透過系統預設網路讀取公開工作坊 v1 的特定貼文。只有核准且來源、貼文 ID 相符的作品可作參考。一般動態仍可查看原文，「回到原始討論」保留指定回覆。作者頁和一般社群連結只開網站。
 - 沒有相機端的社群帳號、動態牆、寫入 API 或自動發文。無權、撤回、離線或內容不符都不跳去別的作品。公開展示不等於可重製或再散布。
