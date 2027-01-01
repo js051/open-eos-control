@@ -138,8 +138,8 @@ public protocol CameraHTTPTransport: Sendable {
 }
 
 public extension CameraHTTPTransport {
-    /// Exactly one session create/delete exchange. Custom transports implement
-    /// this contract; production forbids redirect/auth replay or ordinary fallback.
+    /// One Bridge session create/delete or CCAPI event stop. Production uses a
+    /// separate session without redirect/auth replay or ordinary fallback.
     func sendConnectionLifecycle(_ request: URLRequest) async throws -> CameraHTTPResponse {
         try await send(request)
     }

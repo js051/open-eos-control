@@ -5,7 +5,7 @@ import FoundationNetworking
 #endif
 
 /// Scoped to maintenance, owned shutter commands, Bridge session lifecycle,
-/// and read-only Live View frames on the existing HTTP transport. One body
+/// CCAPI event stop and read-only Live View frames. One body
 /// source, no redirect/authentication replay, bounded complete response evidence.
 /// This does not assert physical-camera or native wire acceptance without tests.
 final class CameraHTTPMaintenanceTask: NSObject, URLSessionDataDelegate, @unchecked Sendable {

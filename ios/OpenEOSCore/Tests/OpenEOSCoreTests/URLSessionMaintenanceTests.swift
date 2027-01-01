@@ -6,6 +6,39 @@ import XCTest
 /// Authored native loopback coverage. Source validation on Linux does not execute
 /// URLSession or establish physical-camera transport acceptance.
 final class URLSessionMaintenanceTests: XCTestCase {
+    func testEventStopBypassesBusyReadPoolAndNeverFollowsRedirect() async throws {
+        let peer = try MaintenanceWirePeer(mode: .redirect307, holdCameraReads: true)
+        try await peer.start()
+        defer { peer.stop() }
+        let configuration = URLSessionConfiguration.ephemeral
+        let transport = URLSessionCameraHTTPTransport(configuration: configuration)
+        let client = try CCAPIClient(baseURL: peer.baseURL, mode: .camera, transport: transport)
+        try await client.initialize()
+
+        // Keep one real event GET and the remaining per-host slots occupied.
+        // The fixture never releases them in order to make room for the DELETE.
+        let capacity = configuration.httpMaximumConnectionsPerHost
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { _ = try await client.pollEvent() }
+            for index in 1..<capacity {
+                let url = URL(string: peer.baseURL + "/held/\(index)")!
+                group.addTask { _ = try await transport.send(URLRequest(url: url)) }
+            }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while peer.targets().count < capacity + 1, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let beforeClose = peer.targets()
+            XCTAssertEqual(beforeClose.count, capacity + 1)
+            XCTAssertTrue(beforeClose.contains("/ccapi/ver110/event/polling?timeout=long"))
+
+            await client.close()
+            await client.close()
+            XCTAssertEqual(peer.targets(), beforeClose + ["/ccapi/ver110/event/polling"])
+            group.cancelAll()
+        }
+    }
+
     func testReadOnlyBodyIsRejectedBeforeDispatch() async throws {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:1/must-not-send")!)
         request.httpMethod = "GET"
@@ -140,6 +173,7 @@ private final class MaintenanceWirePeer: @unchecked Sendable {
     enum Mode: String, CaseIterable { case acknowledged, redirect307, redirect308, authentication, lostACK, truncated, oversized, malformed, heldPartial }
     private let mode: Mode
     private let slowHeaders: Bool
+    private let holdCameraReads: Bool
     private let listener: NWListener
     private let queue = DispatchQueue(label: "eos.synthetic-maintenance")
     private let lock = NSLock()
@@ -148,9 +182,10 @@ private final class MaintenanceWirePeer: @unchecked Sendable {
     private var receivedBodies: [Data] = []
     private var sentPartial = false
     var baseURL: String { "http://127.0.0.1:\(listener.port!.rawValue)" }
-    init(mode: Mode, slowHeaders: Bool = false) throws {
+    init(mode: Mode, slowHeaders: Bool = false, holdCameraReads: Bool = false) throws {
         self.mode = mode
         self.slowHeaders = slowHeaders
+        self.holdCameraReads = holdCameraReads
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         listener = try NWListener(using: parameters)
@@ -215,6 +250,13 @@ private final class MaintenanceWirePeer: @unchecked Sendable {
             self.lock.lock()
             self.receivedBodies.append(Data(data[headerEnd.upperBound..<(headerEnd.upperBound + length)]))
             self.lock.unlock()
+            if self.holdCameraReads, first[0] == "GET" {
+                guard first[1] == "/ccapi" else { return }
+                let discovery = #"{"ver110":[{"path":"/event/polling","get":true,"delete":true}]}"#
+                let reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(discovery.utf8.count)\r\nConnection: close\r\n\r\n\(discovery)"
+                connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in connection.cancel() })
+                return
+            }
             if self.slowHeaders {
                 connection.send(content: Data("HTTP/1.1 200 OK\r\nX-Slow: ".utf8), completion: .contentProcessed { error in
                     if error == nil { self.trickleHeader(connection) }

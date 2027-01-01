@@ -987,7 +987,16 @@ public actor CCAPIClient: CameraForegroundMediaReading {
 
     public func stopEventPolling() async {
         guard resolvedMode != .simulator, let operations = eventPollingOperations() else { return }
-        try? await requestOK(path: operations.stop.path, method: .delete, timeoutInterval: 5)
+        // The long poll and other ordinary reads can still occupy the session at
+        // disconnect. Give the stop its own bounded exchange, never a replay.
+        do {
+            let stop = try request(path: operations.stop.path, method: .delete, timeoutInterval: 5)
+            let response = try await transport.sendConnectionLifecycle(stop)
+            try validate(response, request: stop)
+        } catch {
+            // Best effort: a lost event response must not prevent Live View cleanup.
+            return
+        }
     }
 
     public func setSetting(key: String, value: String) async throws -> CameraStatus {
