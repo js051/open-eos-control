@@ -17,6 +17,12 @@
 
 模擬器、mock server、HTTP fixture、AVD 與 iPhone Simulator 都屬於可重現自動驗證，不能取代實體 EOS 相機／手機／USB 路徑的驗證紀錄。
 
+### 收斂到 dev
+
+- 先比對來源分支、已合併 PR 與目前行為。已由後續修正涵蓋的舊分支保留歷史，不整批重送；只移植有明確缺口的差異。
+- 在同一張 PR 留下受驗 head、合併提交與剩餘限制。若 squash 後的 tree 不同，先核對 base 前進的檔案及交互影響，再決定需補的驗證。查看實際觸發的 dev 檢查；沒有該路徑的 job 不算通過或失敗，不手動複製矩陣。
+- 已進 dev 不等於已進 main、可下載或完成真機驗收。[Android 首次封測](android-play-readiness.zh-TW.md)另看實際安裝來源與版本。外部裝置、帳號或服務尚未就緒時，記下待驗操作，先做其餘可交付項目。
+
 ### Android 驗證入口與補充診斷
 
 - **正式 Android 單元驗證只有標準 Gradle 入口**：在 `android/` 執行 `./gradlew :app:testDebugUnitTest`；完整 app／APK 另走原本 `assembleDebug` 與 CI。手動 Kotlin 編譯、抽取方法或 scoped JUnit 全綠不能代替它。
@@ -126,6 +132,10 @@ This workflow gives machine-verifiable meanings to implemented, appropriately va
 | Preview released | `Release development preview / release-published` succeeded and GitHub prerelease assets exist | Physical-camera validation is complete or the product is stable |
 
 Simulator, mock-server, HTTP-fixture, AVD, and iPhone Simulator results are deterministic automated evidence. They never replace a recorded physical EOS camera, phone, or USB validation.
+
+### Integrating into dev
+
+Compare old branches with merged PRs and current behavior before porting a gap. Keep the tested head, squash commit and remaining limitations on the PR. If the trees differ, inspect intervening base changes and their interaction before choosing additional checks. Inspect the dev jobs actually triggered; do not duplicate the matrix or count absent jobs as passes. Integration is not main acceptance, publication or device evidence. Track the [first Android closed test](android-play-readiness.md) by installed version and source. Record unavailable external checks once and proceed with independent work.
 
 ### Android verification entrypoints
 

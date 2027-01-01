@@ -265,7 +265,9 @@ Android 必跑的裝置流程會使用僅供測試的 reset／state／mode endpo
 
 ## Roadmap
 
-近期先驗收 [Android 攝影流程](docs/photography-workflow.zh-TW.md)：不必登入或安裝其他 App 就能挑片、保存，再由使用者選擇將同一張照片交給 Serein 編修、從 Guzzzi 開啟原作，或用授權的參考「照著拍」。這是開發計畫，[功能現況](docs/feature-status.md)另列。
+近期先按 [Android 首次封測計畫](docs/android-play-readiness.zh-TW.md)驗收連線、拍攝、找到新照片並保存原檔。這條流程不必登入，也不必安裝其他 App。
+
+[攝影流程](docs/photography-workflow.zh-TW.md)另列可選功能：將同一張照片交給 Serein 編修、從 Guzzzi 開啟原作或用授權參考圖「照著拍」。已實作與已驗收範圍見[功能現況](docs/feature-status.md)。
 
 - 以 Android 新增的第一畫面時限及封包／access unit／keyframe 診斷，重新驗證 R6 Mark III 現已公告的 RTP H.264 路徑；RTP 未 ready 時沿用另一個完整公告的 Live View 來源。
 - 在 R6 Mark III 真機驗證已實作的 Android USB/PTP 標準路徑、Canon EOS 相機時鐘同步、主機 RAM JPEG／RAW 傳輸與記憶卡拍攝，以及遠端快門、曝光、色彩、包圍曝光、錄影、進階設定、焦點移動與 Live View；後續只加入有可靠依據的其他專有設定或 Touch AF 命令。
