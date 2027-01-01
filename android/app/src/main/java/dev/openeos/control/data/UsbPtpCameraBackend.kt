@@ -80,7 +80,7 @@ class UsbPtpCameraBackend(
             acquireConnectionResource(acquire = { transportFactory.open(connection) },
                 retain = { acquiredSession = PtpSession(it) })
             val newSession = requireNotNull(acquiredSession)
-            val info = newSession.initialize()
+            val info = newSession.initialize().copy(usbVendorId = connection.vendorId)
             deviceInfo = info
             session = newSession
             resetObservedMediaFolders(newSession)
@@ -189,6 +189,7 @@ class UsbPtpCameraBackend(
             model = model,
             serial = info.serialNumber.ifBlank { "unknown" },
             api = "ptp-usb/${formatPtpVersion(info.standardVersion)}",
+            deviceVersion = info.deviceVersion.numericCameraVersion(),
         )
     }
 
@@ -475,6 +476,15 @@ class UsbPtpCameraBackend(
             profile = CameraProfile.fromModelName(info.model),
             evidence = CameraCapabilityEvidence(
                 source = "PTP GetDeviceInfo",
+                usbRemote = UsbRemoteEvidence(
+                    info.vendorExtensionId,
+                    when {
+                        !CanonEosPtp.isCanonEos(info) -> UsbRemoteGate.UNRECOGNIZED
+                        !supportsCanonEvents -> UsbRemoteGate.MISSING_OPERATIONS
+                        !canonRemotePrepared -> UsbRemoteGate.PREPARATION_UNCONFIRMED
+                        else -> UsbRemoteGate.PREPARED
+                    },
+                ),
                 protocolVersions = listOf(
                     "PTP ${formatPtpVersion(info.standardVersion)}",
                     "vendor 0x%08X/%d".format(
