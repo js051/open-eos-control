@@ -533,6 +533,7 @@ final class CCAPIClientTests: XCTestCase {
             "/ccapi/ver110/event/polling?timeout=long",
             "/ccapi/ver110/event/polling",
         ])
+        XCTAssertEqual(requests.map(\.method), ["GET", "GET", "DELETE"])
         XCTAssertEqual(requests[1].timeoutInterval, 40)
         XCTAssertEqual(requests[2].timeoutInterval, 5)
     }
