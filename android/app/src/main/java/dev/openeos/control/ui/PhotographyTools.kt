@@ -147,7 +147,10 @@ internal fun PhotographyTools(
                         }
                     } else if (support) {
                         Column(Modifier.verticalScroll(rememberScrollState())) {
+                            CameraSupportContent(state)
+                            HorizontalDivider(color = AppBorder)
                             for ((page, label) in serviceLabels) {
+                                if (!workflow.guzzzi && page in setOf(ProductPage.DISCUSSION, ProductPage.SUBSCRIPTIONS)) continue
                                 PhotographyAction(stringResource(label)) { open(page.url(chinese)) }
                             }
                         }
@@ -188,10 +191,10 @@ internal fun PhotographyTools(
                             if (workflow.guzzzi) {
                                 PhotographyAction(stringResource(R.string.workshop_open)) { open(ProductPage.WORKSHOP.url(chinese)) }
                                 WorkshopSource(workflow, ::open)
-                                HorizontalDivider(Modifier.padding(top = 12.dp), color = AppBorder)
-                                PhotographyAction(stringResource(R.string.workshop_services), LucideR.drawable.lucide_ic_chevron_right) {
-                                    support = true
-                                }
+                            }
+                            HorizontalDivider(Modifier.padding(top = 12.dp), color = AppBorder)
+                            PhotographyAction(stringResource(R.string.workshop_services), LucideR.drawable.lucide_ic_chevron_right) {
+                                support = true
                             }
                         }
                     }
@@ -204,7 +207,6 @@ internal fun PhotographyTools(
 private val serviceLabels = listOf(
     ProductPage.PRODUCT_HELP to R.string.workshop_help,
     ProductPage.COMPATIBILITY to R.string.workshop_compatibility,
-    ProductPage.FEEDBACK to R.string.workshop_feedback,
     ProductPage.DISCUSSION to R.string.workshop_discussion,
     ProductPage.ISSUES to R.string.workshop_issues,
     ProductPage.RELEASES to R.string.workshop_releases,

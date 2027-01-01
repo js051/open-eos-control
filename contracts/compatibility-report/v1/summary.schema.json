@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/js051/open-eos-control/contracts/compatibility-report/v1/summary.schema.json",
+  "title": "Open EOS compatibility summary v1",
+  "$comment": "This is a diagnostic summary only. It is not an upload envelope, consent record, or proof of physical validation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "platform", "session", "feature"],
+  "properties": {
+    "schema": { "const": "open-eos.compatibility/1" },
+    "platform": { "const": "android" },
+    "appVersion": { "type": "string", "pattern": "^[0-9]{1,3}(\\.[0-9]{1,3}){1,3}$" },
+    "session": { "enum": ["PREVIEW", "SIMULATOR", "DISCONNECTED", "CONNECTED"] },
+    "feature": { "enum": ["CAMERA_IDENTITY", "LIVE_VIEW", "STILL_CAPTURE", "AUTOFOCUS", "VIDEO_RECORDING", "MEDIA_BROWSER"] },
+    "model": {
+      "type": "string", "maxLength": 64,
+      "pattern": "^[Ee][Oo][Ss] ([RrMm]?[0-9]{1,4}[A-Za-z]{0,2}|[Rr][Pp]?|[Mm])( [XxSsCcRr])?( [Mm][Aa][Rr][Kk] [IVXivx]{1,4})?$"
+    },
+    "deviceVersion": { "type": "string", "pattern": "^([0-9]{1,2}-)?[0-9]{1,3}(\\.[0-9]{1,3}){1,2}$" },
+    "transport": { "enum": ["CCAPI_NETWORK", "DESKTOP_BRIDGE", "USB_PTP"] },
+    "offered": { "type": "boolean" },
+    "observed": { "type": "boolean" },
+    "attempt": { "enum": ["CCAPI", "DESKTOP_BRIDGE", "USB"] },
+    "failure": {
+      "enum": ["INVALID_ADDRESS", "AUTHENTICATION_REJECTED", "ENDPOINT_NOT_FOUND", "HTTP_ERROR", "TLS_ERROR",
+        "HOST_NOT_FOUND", "TIMEOUT", "UNREACHABLE", "DISCOVERY_FAILED", "UNKNOWN"]
+    },
+    "cameraViaBridge": { "type": "boolean" },
+    "extension": { "type": "string", "pattern": "^0x[0-9A-F]{8}$" },
+    "remoteGate": { "enum": ["UNRECOGNIZED", "MISSING_OPERATIONS", "PREPARATION_UNCONFIRMED", "PREPARED"] },
+    "operations": {
+      "type": "array", "maxItems": 11, "uniqueItems": true,
+      "items": { "enum": ["0x9110", "0x9114", "0x9115", "0x9116", "0x9128", "0x9129", "0x9153", "0x9154", "0x9155", "0x915B", "0x9160"] }
+    },
+    "truncated": { "type": "boolean" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "session": { "not": { "const": "CONNECTED" } } } },
+      "then": { "propertyNames": { "enum": ["schema", "platform", "appVersion", "session", "feature", "attempt", "failure", "cameraViaBridge"] } }
+    },
+    {
+      "if": { "anyOf": [{ "required": ["attempt"] }, { "required": ["failure"] }, { "required": ["cameraViaBridge"] }] },
+      "then": {
+        "required": ["attempt", "failure"],
+        "properties": { "session": { "const": "DISCONNECTED" }, "feature": { "const": "CAMERA_IDENTITY" } },
+        "if": { "properties": { "attempt": { "const": "DESKTOP_BRIDGE" } } },
+        "then": { "required": ["cameraViaBridge"] },
+        "else": { "not": { "required": ["cameraViaBridge"] } }
+      }
+    },
+    {
+      "if": { "anyOf": [{ "required": ["extension"] }, { "required": ["remoteGate"] }, { "required": ["operations"] }, { "required": ["truncated"] }] },
+      "then": {
+        "required": ["transport", "extension", "remoteGate", "operations", "truncated"],
+        "properties": { "transport": { "const": "USB_PTP" } }
+      }
+    }
+  ]
+}

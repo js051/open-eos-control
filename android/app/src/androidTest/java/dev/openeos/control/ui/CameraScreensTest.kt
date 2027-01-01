@@ -1,5 +1,8 @@
 package dev.openeos.control.ui
 
+import android.content.ActivityNotFoundException
+import android.content.ContextWrapper
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import androidx.compose.material3.MaterialTheme
@@ -9,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
@@ -70,6 +74,7 @@ import dev.openeos.control.data.CameraCapabilityEvidence
 import dev.openeos.control.data.CameraCapabilities
 import dev.openeos.control.data.CameraFeature
 import dev.openeos.control.data.CameraFileNaming
+import dev.openeos.control.data.ConnectionFailureReason
 import dev.openeos.control.data.CameraFileNamingField
 import dev.openeos.control.data.CameraInfo
 import dev.openeos.control.data.CameraIntegerRange
@@ -3797,6 +3802,82 @@ class CameraScreensTest {
         compose.onNodeWithContentDescription(resourceText(R.string.stop_bulb_exposure)).assertIsDisplayed()
         compose.onNodeWithText(resourceText(R.string.bulb_exposure_time, "00:00")).assertIsDisplayed()
         compose.onNodeWithTag("exposure-control-ISO").assertIsNotEnabled()
+    }
+
+    @Test
+    fun cameraSupportIsAvailableBeforeConnectingWithoutOpeningAnyPage() {
+        compose.setContent { MaterialTheme { ConnectionScreen(CameraUiState(), noOpActions()) } }
+        compose.onNodeWithTag("camera-support").assertIsDisplayed().performClick()
+        for (id in listOf(R.string.support_private, R.string.support_email, R.string.workshop_feedback,
+            R.string.support_privacy, R.string.support_account_deletion)) {
+            compose.onNodeWithText(resourceText(id)).performScrollTo().assertIsDisplayed()
+        }
+        compose.onNodeWithText(resourceText(R.string.compat_share)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(resourceText(R.string.cancel)).performClick()
+        compose.onNodeWithTag("camera-support").assertIsDisplayed()
+    }
+
+    @Test
+    fun unavailableBrowserShowsTheBlankSupportUrlWithoutSharingTheCameraSummary() {
+        val opens = mutableListOf<Intent>()
+        val noBrowser = object : ContextWrapper(compose.activity) {
+            override fun startActivity(intent: Intent) {
+                opens += intent
+                throw ActivityNotFoundException()
+            }
+        }
+        val state = connectedState()
+        compose.setContent {
+            CompositionLocalProvider(LocalContext provides noBrowser) {
+                MaterialTheme { androidx.compose.foundation.layout.Column { CameraSupportContent(state) } }
+            }
+        }
+        compose.runOnIdle { assertTrue(opens.isEmpty()) }
+        compose.onNodeWithText(resourceText(R.string.support_private)).performClick()
+        compose.onNodeWithText(resourceText(R.string.support_no_browser)).assertIsDisplayed()
+        compose.onNodeWithText(resourceText(R.string.support_email)).assertIsDisplayed()
+        val opened = compose.runOnIdle { opens.single() }
+        assertEquals(Intent.ACTION_VIEW, opened.action)
+        assertTrue(opened.hasCategory(Intent.CATEGORY_BROWSABLE))
+        assertTrue(opened.extras == null && opened.clipData == null && opened.flags == 0)
+        val url = requireNotNull(opened.dataString)
+        assertTrue(url in listOf("https://guzzzi.com", "https://guzzzi.com/en").map {
+            "$it/contact?from=software%3Aopen-eos-control&intent=support"
+        })
+        compose.onNodeWithText(url).assertIsDisplayed()
+    }
+
+    @Test
+    fun failedConnectionShowsReportWithoutRetryOrDismissal() {
+        val state = CameraUiState(connectionRecovery = ConnectionRecovery(
+            ConnectionAttemptTarget.CCAPI, ConnectionFailureReason.TIMEOUT,
+        ))
+        compose.setContent { MaterialTheme { ConnectionScreen(state, noOpActions()) } }
+        compose.onNodeWithText(resourceText(R.string.compat_report)).performScrollTo().performClick()
+        compose.onNodeWithText(resourceText(R.string.compat_disconnected)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(resourceText(R.string.compat_show_details)).performScrollTo().performClick()
+        compose.onNodeWithTag("report-preview").performScrollTo().assertTextContains("TIMEOUT", substring = true)
+        compose.onNodeWithContentDescription(resourceText(R.string.cancel)).performClick()
+        compose.onNodeWithTag("connection-recovery").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun compatibilityReportPreviewsChosenTopicAndCancelsWithoutLeavingDebug() {
+        compose.setContent { MaterialTheme { DebugScreen(connectedState().copy(uiMode = UiMode.DEBUG), noOpActions()) } }
+        compose.onNodeWithText(resourceText(R.string.compat_report)).performClick()
+        compose.onNodeWithTag("report-topic").performScrollTo().performClick()
+        compose.onNodeWithText(resourceText(R.string.compat_focus)).performClick()
+        compose.onNodeWithTag("report-preview").assertDoesNotExist()
+        compose.onNodeWithText(resourceText(R.string.compat_show_details)).performScrollTo().performClick()
+        compose.onNodeWithTag("report-preview").performScrollTo().assertTextContains("AUTOFOCUS", substring = true)
+        compose.onNodeWithText(resourceText(R.string.compat_share)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("report-topic").performScrollTo().performClick()
+        compose.onNodeWithText(resourceText(R.string.compat_shutter)).performClick()
+        compose.onNodeWithTag("report-preview").assertDoesNotExist()
+        compose.onNodeWithText(resourceText(R.string.compat_share)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(resourceText(R.string.cancel)).performClick()
+        compose.onNodeWithTag("report-preview").assertDoesNotExist()
+        compose.onNodeWithText(resourceText(R.string.overview)).assertIsDisplayed()
     }
 
     @Test

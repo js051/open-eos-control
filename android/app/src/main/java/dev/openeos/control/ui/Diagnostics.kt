@@ -336,7 +336,7 @@ private fun diagnosticSerial(serial: String?): String = when {
 private fun String?.isDiagnosticUnknown(): Boolean =
     isNullOrBlank() || equals("unknown", ignoreCase = true) || equals("none", ignoreCase = true)
 
-private fun CameraUiState.isSimulatorSession(): Boolean = sequenceOf(
+internal fun CameraUiState.isSimulatorSession(): Boolean = sequenceOf(
     info?.api,
     info?.model,
     capabilities?.evidence?.source,

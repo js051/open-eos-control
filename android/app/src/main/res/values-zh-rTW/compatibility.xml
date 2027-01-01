@@ -1,0 +1,18 @@
+<resources>
+    <string name="support_and_privacy">支援與隱私</string>
+    <string name="support_private">聯絡私人客服</string>
+    <string name="support_privacy">隱私權政策</string>
+    <string name="support_account_deletion">Guzzzi 帳號刪除說明</string>
+    <string name="support_no_browser">無法開啟網頁，網址如下：</string>
+    <string name="compat_report">回報相機問題</string>
+    <string name="compat_connection">連線</string>
+    <string name="compat_shutter">快門</string>
+    <string name="compat_focus">自動對焦</string>
+    <string name="compat_connected">相機已連線</string>
+    <string name="compat_disconnected">尚未連接相機</string>
+    <string name="compat_preview">開啟上方網頁不會傳送摘要。摘要包含 App 與相機資訊，不含照片、序號或網路位址。</string>
+    <string name="compat_show_details">查看技術摘要</string>
+    <string name="compat_hide_details">收合技術摘要</string>
+    <string name="compat_share">分享摘要</string>
+    <string name="compat_unavailable">無法開啟，請改用其他分享方式。</string>
+</resources>

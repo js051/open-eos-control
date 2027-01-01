@@ -36,6 +36,19 @@ class WorkshopLinksTest {
         assertEquals("https://guzzzi.com/feedback?product=open-eos-control&platform=android", ProductPage.FEEDBACK.url(true))
     }
 
+    @Test fun supportDestinationsCarryOnlyTheProductAndPublicRoutingFields() {
+        for (chinese in listOf(true, false)) {
+            val site = if (chinese) "https://guzzzi.com" else "https://guzzzi.com/en"
+            assertEquals("$site/contact?from=software%3Aopen-eos-control&intent=support",
+                ProductPage.SUPPORT.url(chinese))
+            assertEquals("https://guzzzi.com/feedback?product=open-eos-control&platform=android",
+                ProductPage.FEEDBACK.url(chinese))
+            assertEquals("$site/privacy/open-eos-control", ProductPage.PRIVACY.url(chinese))
+            assertEquals("$site/privacy#account-deletion", ProductPage.ACCOUNT_DELETION.url(chinese))
+            assertEquals("https://github.com/js051/open-eos-control/issues", ProductPage.ISSUES.url(chinese))
+        }
+    }
+
     @Test fun feedLinksKeepTheReplyAndOnlyVerifiedWorkshopPostsHaveAWorkshopDestination() {
         val url = "https://guzzzi.com/feed?post=Test_1&reply=R_2"
         val feed = requireNotNull(WorkshopLink.parse(url))
