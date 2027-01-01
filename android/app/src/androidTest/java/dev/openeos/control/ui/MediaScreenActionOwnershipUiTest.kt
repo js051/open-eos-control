@@ -11,6 +11,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -22,6 +24,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import dev.openeos.control.R
@@ -32,6 +35,7 @@ import java.io.ByteArrayOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -190,6 +194,23 @@ class MediaScreenActionOwnershipUiTest {
         button.assertDoesNotExist()
     }
 
+    @Test fun singlePhotoSaveToFolderIsTouchableBeforeMetadataWithoutScrolling() {
+        val photo = item.copy(protected = false, archived = false, sizeBytes = 12345L)
+        val state = CameraUiState().withOfflinePreview().copy(
+            previewMode = false, uiMode = UiMode.MEDIA, mediaItems = listOf(photo))
+        val picked = mutableListOf<CameraMediaItem>()
+        compose.setContent { MaterialTheme(colorScheme = OpenEosColorScheme) {
+            MediaScreen(state, connectionRecoveryTestActions().copy(downloadMedia = { picked += it }))
+        } }
+
+        compose.onNodeWithContentDescription(text(R.string.media_actions, photo.name)).performClick()
+        val save = compose.onNodeWithText(text(R.string.media_save_to_folder)).assertIsDisplayed()
+        val format = compose.onNodeWithText(text(R.string.media_format))
+        assertTrue(save.getUnclippedBoundsInRoot().bottom <= format.getUnclippedBoundsInRoot().top)
+        save.performTouchInput { click() }
+        compose.runOnIdle { assertEquals(listOf(photo), picked) }
+    }
+
     @Test fun retiredSingleDetailCannotSaveLaunchDestinationPickerOrHandoff() {
         val current = mutableStateOf(CameraUiState().withOfflinePreview().copy(
             previewMode = false, uiMode = UiMode.MEDIA, mediaItems = listOf(item)))
@@ -200,9 +221,9 @@ class MediaScreenActionOwnershipUiTest {
         } }
         compose.onNodeWithContentDescription(text(R.string.media_actions, item.name)).performClick()
         val delayed = mutableListOf<() -> Boolean>()
-        compose.onNodeWithContentDescription(text(R.string.download_media, item.name)).performScrollTo()
+        compose.onNodeWithContentDescription(text(R.string.download_media, item.name)).assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.OnClick) { delayed += it }
-        compose.onNodeWithText(text(R.string.media_save_to_folder)).performScrollTo()
+        compose.onNodeWithText(text(R.string.media_save_to_folder)).assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.OnClick) { delayed += it }
         compose.onNodeWithContentDescription(text(R.string.open_media_in_serein, item.name)).performScrollTo()
             .performSemanticsAction(SemanticsActions.OnClick) { delayed += it }
