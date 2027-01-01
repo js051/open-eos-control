@@ -30,13 +30,13 @@ def contract_source_inputs():
                 matches = list((ROOT / "android/app/src/main").rglob(value))
                 if len(matches) != 1:
                     raise ValueError(f"Ambiguous or missing Kotlin source input: {value}")
-                inputs.add(str(matches[0].relative_to(ROOT)))
+                inputs.add(matches[0].relative_to(ROOT).as_posix())
             elif value in {"src/test", "src/androidTest"}:
                 directory = ROOT / "android/app" / value
                 paths = list(directory.rglob("*.kt"))
                 if not paths:
                     raise ValueError(f"Missing source-loader inputs: {value}")
-                inputs.update(str(path.relative_to(ROOT)) for path in paths)
+                inputs.update(path.relative_to(ROOT).as_posix() for path in paths)
     return sorted(inputs)
 
 
