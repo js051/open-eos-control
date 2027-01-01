@@ -4,7 +4,12 @@ English | [繁體中文：完整計畫](android-play-readiness.zh-TW.md)
 
 **First outcome:** without an account or another app, connect to a camera, take one photo, find it immediately, save the original and reopen it. This is a plan for the first Google Play closed test, not a store listing, an approval or a stable release.
 
-As of 2027-01-01 UTC, [dev 95eb9c7f](https://github.com/js051/open-eos-control/commit/95eb9c7f743dd900c6f443712cab9a65d5c2e3ec) has [source version 0.13.0 (29)](../android/app/build.gradle.kts). The downloadable [GitHub Development Preview is v0.12.0](https://github.com/js051/open-eos-control/releases/tag/v0.12.0). Keep the [existing promotion process](development-workflow.md) separate from Play. A merged change is not an installable update.
+As of 2027-01-01 UTC, [Android source on dev aff95bac](https://github.com/js051/open-eos-control/commit/aff95bac61057b91033fe27f4cd7c25c4ad302fd) has [source version 0.13.0 (29)](../android/app/build.gradle.kts). The downloadable [GitHub Development Preview is v0.12.0](https://github.com/js051/open-eos-control/releases/tag/v0.12.0). Keep the [existing promotion process](development-workflow.md) separate from Play. A merged change is not an installable update.
+
+## Starting point
+
+- [#258](https://github.com/js051/open-eos-control/pull/258) brought USB recognition, [private support and optional camera summaries](compatibility-reports.md) and single-item saves to dev. [CI](https://github.com/js051/open-eos-control/actions/runs/53188793361) ran 481 UI tests on each of API 34 and 36 without failures or skips. Scripted USB evidence does not verify a physical [5D Mark III](https://github.com/js051/open-eos-control/issues/256) or website delivery.
+- [#259](https://github.com/js051/open-eos-control/pull/259) corrected the external driver only. The ordinary app reached the system picker and real keyboard during transfer. The complete save after filtering remains unverified. Prioritize the fields and Apply action over long date rules in the dialog.
 
 ## First build
 

@@ -6,11 +6,16 @@
 
 ## 先分清楚版本
 
-2027-01-01 UTC，盤點基準 [dev 95eb9c7f](https://github.com/js051/open-eos-control/commit/95eb9c7f743dd900c6f443712cab9a65d5c2e3ec)：
+2027-01-01 UTC，Android 產品基準 [dev aff95bac](https://github.com/js051/open-eos-control/commit/aff95bac61057b91033fe27f4cd7c25c4ad302fd)：
 
 - [公開可下載的 Development Preview](https://github.com/js051/open-eos-control/releases/tag/v0.12.0) 是 v0.12.0。[來源](../android/app/build.gradle.kts) 是 0.13.0（29），不是已發版本。一般測試 APK、GitHub 預覽 APK、Play 安裝包各有自己的驗收證據。
 - 先收斂到 `dev`。由對應 PR、受驗提交及合併後差異判斷哪些變更已整合，不能拿舊分支名稱、關閉狀態或一次綠燈代替。之後若要推進 `main` 或 GitHub 預覽，仍走[既有流程](development-workflow.md)。
 - Android 先行；桌面和 iOS 維持已有功能及受影響的回歸。本次不要求跨平台追平、正式商店上線、所有機身實測或完整社群。
+
+### 目前的起點
+
+- [#258](https://github.com/js051/open-eos-control/pull/258) 把 USB 辨識、[支援與相機技術摘要](compatibility-reports.zh-TW.md)及單張原檔另存帶入 dev。[PR CI](https://github.com/js051/open-eos-control/actions/runs/53188793361) 的 API 34、36 各執行 481 項，沒有跳過或失敗。這不是 5D Mark III 真機或網站送件結果。
+- [#259](https://github.com/js051/open-eos-control/pull/259) 只修正外部驗收工具。普通 App 已能開啟系統選檔器，下載中也確實叫出了鍵盤；套用篩選後的原檔完整性仍待驗證。日期視窗的說明過長，先讓兩個日期欄與「套用」容易找到，再把時區規則等細節收進可展開說明。
 
 ## 第一包怎麼做
 
