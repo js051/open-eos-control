@@ -55,6 +55,12 @@ MAX_SECONDS = 300.0
 COMMAND_SECONDS = 10.0
 TRANSITION_SECONDS = 20.0
 PROVIDER_PACKAGES = {"com.android.documentsui", "com.google.android.documentsui"}
+# Keep the IME's private editor data and large diagnostic dump on the device.
+# pipefail preserves dumpsys errors even when a partial response contains a flag.
+IME_VISIBILITY_COMMAND = (
+    "sh -o pipefail -c 'dumpsys input_method | "
+    """grep -oE "(^|[[:space:]])mInputShown=[[:alnum:]_]+"'"""
+)
 
 
 class NotExercised(Exception):
@@ -247,14 +253,14 @@ def ime_region(ime: str, windows: str, screen: Rect, *, shown: bool) -> Rect | N
 
 
 class Tree:
-    def __init__(self, xml: str, package: str, window: Rect, occlusion: Rect | None = None):
+    def __init__(self, xml: str, package: str, window: Rect, occlusion: Rect | None = None, *, observed_at=None):
         try:
             self.root = ET.fromstring(xml)
         except ET.ParseError as exc:
             raise NotExercised("Malformed accessibility XML") from exc
         require(self.root.tag == "hierarchy", "Unsupported accessibility tree root")
         self.package, self.window, self.occlusion = package, window, occlusion
-        self.observed_at = time.monotonic()
+        self.observed_at = time.monotonic() if observed_at is None else observed_at
         self.parents = {child: parent for parent in self.root.iter() for child in parent}
 
     def eligible(self, node) -> bool:
@@ -266,7 +272,28 @@ class Tree:
             node = self.parents.get(node, self.root)
         return True
 
+    def visible_id(self, resource_id):
+        return [n for n in self.root.iter("node") if n.get("resource-id") == resource_id and self.eligible(n)]
+
+    def downloads_selected(self):
+        if self.package not in PROVIDER_PACKAGES or self.visible_id(f"{self.package}:id/roots_list"):
+            return False
+        crumbs = self.visible_id(f"{self.package}:id/breadcrumb_text")
+        return len(crumbs) == 1 and crumbs[0].get("text") == "Downloads"
+
     def nodes(self, label: str):
+        if self.package in PROVIDER_PACKAGES and label == "Downloads":
+            # DocumentsUI keeps both the toolbar and breadcrumb behind the open drawer.
+            lists = self.visible_id(f"{self.package}:id/roots_list")
+            require(len(lists) <= 1, "Ambiguous document roots list")
+            if not lists:
+                return []
+            titles = [
+                n for n in lists[0].iter("node")
+                if self.eligible(n) and n.get("resource-id") == "android:id/title" and n.get("text") == label
+            ]
+            require(len(titles) <= 1, "Ambiguous Downloads root")
+            return titles
         return [
             n
             for n in self.root.iter("node")
@@ -314,8 +341,11 @@ class Tree:
             node = self.parents.get(node, self.root)
         raise NotExercised(f"No uniquely associated {'editable' if editable else 'clickable'} role for {label}")
 
+    def fresh(self):
+        return time.monotonic() - self.observed_at <= 5
+
     def bounds(self, node) -> Rect:
-        require(time.monotonic() - self.observed_at <= 5, "Accessibility bounds are stale")
+        require(self.fresh(), "Accessibility bounds are stale")
         require(node in self.parents, "Target is not part of the live accessibility tree")
         require(self.eligible(node), "Hidden or disabled target")
         rect = Rect.parse(node.get("bounds", "")).intersect(self.window)
@@ -522,8 +552,10 @@ class Driver:
         if args[0] != self.args.adb:
             return {self.args.aapt: "aapt", self.args.apksigner: "apksigner"}.get(args[0], "tool")
         op = args[3:] if len(args) > 1 and args[1] in ("-t", "-s") else args[1:]
+        if op == ["shell", IME_VISIBILITY_COMMAND]:
+            return "adb shell IME visibility"
         for prefix in (
-            "shell am start", "shell dumpsys window", "shell dumpsys input_method",
+            "shell am start", "shell dumpsys window",
             "shell input", "shell pidof", "exec-out uiautomator dump", "exec-out screencap",
             "exec-out cat", "install", "devices", "emu avd name",
         ):
@@ -600,11 +632,19 @@ class Driver:
             raise
 
     def snapshot(self, package=APP, *, first_fullscreen=False):
-        self.check_deadline()
-        raw = self.adb("exec-out", "uiautomator", "dump", "/dev/tty")
-        start, end = raw.find("<?xml"), raw.rfind("</hierarchy>")
-        require(start >= 0 and end >= start, "Accessibility dump has no complete hierarchy")
-        xml = raw[start : end + len("</hierarchy>")]
+        # Window transitions can yield no hierarchy even with a successful adb exit.
+        # Discard that sample, never replay an input or combine fragments across frames.
+        for _ in range(2):
+            self.check_deadline()
+            raw = self.adb("exec-out", "uiautomator", "dump", "/dev/tty")
+            observed_at = time.monotonic()
+            start, end = raw.find("<?xml"), raw.rfind("</hierarchy>")
+            if start >= 0 and end >= start:
+                xml = raw[start : end + len("</hierarchy>")]
+                break
+            self.result["incomplete_hierarchy_reads"] = self.result.get("incomplete_hierarchy_reads", 0) + 1
+        else:
+            raise NotExercised("Accessibility dump has no complete hierarchy")
         windows = self.adb("shell", "dumpsys", "window", "windows")
         if "mCurrentFocus=" not in windows:
             display = self.adb("shell", "dumpsys", "window", "displays")
@@ -613,7 +653,7 @@ class Driver:
         if first_fullscreen and re.search(r"mCurrentFocus=Window\{\S+ u\d+ ImmersiveModeConfirmation\}", windows):
             region = focused_window(windows, "ImmersiveModeConfirmation").intersect(self.screen)
             if "fullscreen_hint_acknowledged" not in self.result:
-                system = Tree(xml, "com.android.systemui", region)
+                system = Tree(xml, "com.android.systemui", region, observed_at=observed_at)
                 button = system.target("Got it")
                 require(system.has("Viewing full screen") and button is not None
                         and button.get("class") == "android.widget.Button", "Unrecognized fullscreen confirmation")
@@ -623,7 +663,7 @@ class Driver:
             return None
         with self.picker_geometry_sample(package, windows):
             window = focused_window(windows, package).intersect(self.screen)
-        tree = Tree(xml, package, window)
+        tree = Tree(xml, package, window, observed_at=observed_at)
         require(any(tree.eligible(n) for n in tree.root.iter("node")), "Foreground package has no exported nodes")
         return tree, xml, windows
 
@@ -634,25 +674,78 @@ class Driver:
                 time.monotonic() < self.hold_deadline, "120-second held-transfer interaction budget exhausted", Failure
             )
 
-    def wait_label(self, label, package=APP, *, error=NotExercised, first_fullscreen=False):
+    def wait_label(self, label, package=APP, *, error=NotExercised):
         def observe():
-            snap = self.snapshot(package, first_fullscreen=True) if first_fullscreen else self.snapshot(package)
+            snap = self.snapshot(package)
             return snap if snap and snap[0].has(label) else None
 
-        return self.budget.poll(
-            label, observe, error=error
-        )
+        return self.budget.poll(label, observe, error=error)
 
-    def tap(self, label, package=APP, *, editable=False, scroll=False, require_ime_shown=False):
-        last_xml = None
-        for attempt in range(4 if scroll else 1):
-            tree, xml, windows = self.snapshot(package)
-            ime = self.adb("shell", "dumpsys", "input_method")
+    def wait_document_picker(self):
+        def observe():
+            activity = self.adb("shell", "dumpsys", "activity", "top")
+            # Other tasks (e.g. the launcher) can be included in the same dump.
+            blocks = re.split(r"(?m)^[ \t]*ACTIVITY[ \t]+", activity)[1:]
+            component = r"[^/\s]+/(?:com\.android\.documentsui)?\.(?:picker\.PickActivity|DocumentsActivity)\s"
+            pickers = [block for block in blocks if re.match(component, block)]
+            if not pickers:
+                return None
+            require(len(pickers) == 1, "Platform document picker package is ambiguous")
+            package = pickers[0].split("/", 1)[0]
+            require(package in PROVIDER_PACKAGES, "Unsupported document picker package")
+            if not re.search(r"\bandroid\.intent\.action\.CREATE_DOCUMENT\b", pickers[0]):
+                return None
+            self.write("create-document-activity.txt", activity)
+            return package
+
+        return self.budget.poll("platform CreateDocument activity", observe)
+
+    def open_date_filter(self):
+        tree = self.milestone("held-before-date", wait_for=f"Downloading {self.filename}")
+        if tree.has("Close media preview"):
+            require(tree.has(f"Preview of {self.filename}"), "Preview changed during the held transfer")
+            self.tap("Close media preview")
+        self.start_recording()
+        self.tap("Media date range", wait_for="Media date range")
+
+    def touch_frame(self, package, *, wait_for=None, first_fullscreen=False, require_ime_shown=False):
+        expired = False
+
+        def observe():
+            nonlocal expired
+            snap = self.snapshot(package, first_fullscreen=first_fullscreen)
+            if not snap or (wait_for is not None and not snap[0].has(wait_for)):
+                require(not expired, "Target disappeared after expired accessibility sample")
+                return None
+            tree, xml, windows = snap
+            ime = self.adb("shell", IME_VISIBILITY_COMMAND)
             with self.picker_geometry_sample(package, windows, ime):
                 visibility = re.findall(r"\bmInputShown=(true|false)\b", ime)
                 require(len(visibility) == 1, "Unsupported input-method visibility before tap")
                 require(not require_ime_shown or visibility[0] == "true", "Required visible IME disappeared before tap")
                 tree.occlusion = ime_region(ime, windows, self.screen, shown=visibility[0] == "true")
+            if not tree.fresh():
+                # Discard the entire sample. No gesture has been sent yet.
+                require(not expired, "Accessibility bounds are stale")
+                expired = True
+                self.result["expired_touch_frames"] = self.result.get("expired_touch_frames", 0) + 1
+                return None
+            return tree, xml
+
+        return self.budget.poll(wait_for or "fresh touch frame", observe)
+
+    def tap(
+        self, label, package=APP, *, editable=False, scroll=False, require_ime_shown=False,
+        wait_for=None, first_fullscreen=False, verify=None,
+    ):
+        last_xml = None
+        for attempt in range(4 if scroll else 1):
+            tree, xml = self.touch_frame(
+                package, wait_for=wait_for if attempt == 0 else None,
+                first_fullscreen=first_fullscreen, require_ime_shown=require_ime_shown,
+            )
+            if verify is not None:
+                verify(tree)
             node = tree.target(label, editable=editable)
             if node is not None:
                 try:
@@ -662,6 +755,7 @@ class Driver:
                         raise
                 else:
                     x, y = bounds.center
+                    self.check_deadline()
                     self.adb("shell", "input", "tap", str(x), str(y))
                     return
             require(scroll and attempt < 3, f"No visible unique target: {label}")
@@ -677,6 +771,7 @@ class Driver:
             x, _ = area.center
             span = area.bottom - area.top
             require(span >= 80, "No visible dialog scroll space above IME")
+            self.check_deadline()
             self.adb(
                 "shell",
                 "input",
@@ -700,7 +795,7 @@ class Driver:
             entered = node is not None and tree.text(node) == value
             if label in {"From (inclusive)", "To (inclusive)"}:
                 # Text and the real platform IME settle within the same 20s transition.
-                shown, region = ime_observation(self.adb("shell", "dumpsys", "input_method"), windows, self.screen)
+                shown, region = ime_observation(self.adb("shell", IME_VISIBILITY_COMMAND), windows, self.screen)
                 return entered and shown and region is not None
             return entered
 
@@ -719,15 +814,18 @@ class Driver:
             else:
                 windows = self.adb("shell", "dumpsys", "window", "windows")
                 label_ready = True
-            input_shown, region = ime_observation(self.adb("shell", "dumpsys", "input_method"), windows, self.screen)
+            input_shown, region = ime_observation(self.adb("shell", IME_VISIBILITY_COMMAND), windows, self.screen)
             return label_ready and input_shown == shown and (region is not None) == shown
 
         # A recognized in-flight frame is not a verdict; malformed evidence still raises.
         self.budget.poll(f"IME {'shown' if shown else 'hidden'}", ready, error=Failure)
 
-    def milestone(self, name, *, package=APP, ime_shown=None):
-        tree, xml, windows = self.snapshot(package)
-        ime = self.adb("shell", "dumpsys", "input_method")
+    def milestone(self, name, *, package=APP, ime_shown=None, wait_for=None, error=NotExercised):
+        if wait_for is None:
+            tree, xml, windows = self.snapshot(package)
+        else:
+            tree, xml, windows = self.wait_label(wait_for, package, error=error)
+        ime = self.adb("shell", IME_VISIBILITY_COMMAND)
         region = ime_region(ime, windows, self.screen, shown=ime_shown) if ime_shown is not None else None
         png = self.command(self.adb_args("exec-out", "screencap", "-p"))
         require(
@@ -747,6 +845,7 @@ class Driver:
             "host_elapsed_ms": round((time.monotonic() - self.budget.started) * 1000),
             "ime_region": list(region.__dict__.values()) if region else None,
         }
+        tree.occlusion = region
         return tree
 
     def identity(self):
@@ -905,6 +1004,27 @@ class Driver:
     def held(self):
         return validate_hold(self.peer(), self.gate_id, self.expected, self.original_baseline, item_id=self.filename)
 
+    def verify_download_selection(self, tree):
+        require(tree.downloads_selected(), "Selected Downloads directory has no live breadcrumb")
+        edits = [n for n in tree.root.iter("node") if tree.eligible(n) and n.get("class") == "android.widget.EditText"]
+        require(
+            len(edits) == 1 and edits[0].get("text") == self.filename,
+            "CreateDocument filename differs from captured JPEG",
+        )
+        save_labels = [label for label in ("Save", "SAVE") if tree.has(label)]
+        require(len(save_labels) == 1, "Platform picker has no unique Save control")
+        return save_labels[0]
+
+    @staticmethod
+    def verify_date_fields(tree):
+        require(tree.has("Media date range"), "Date dialog is not observed before Apply")
+        for label in ("From (inclusive)", "To (inclusive)"):
+            node = tree.target(label, editable=True)
+            require(
+                node is not None and tree.text(node) == DATE,
+                "Both date fields must be observed immediately before Apply",
+            )
+
     def journey(self):
         self.identity()
         self.stage = "connect-and-capture"
@@ -923,8 +1043,7 @@ class Driver:
         self.original_baseline = fixture["representation_get_counts"]["original"]
         require(self.original_baseline == 0, "Fixture already observed an original request")
         self.tap("Recent downloads")
-        self.wait_label("No worklists or download records to show.")
-        self.tap("Close")
+        self.tap("Close", wait_for="No worklists or download records to show.")
         # Compose does not expose a click on the already-selected default HTTP tab.
         # Explicitly select the direct preset so the emulator host is not auto-detected as simulator mode.
         self.tap("HTTPS")
@@ -932,8 +1051,7 @@ class Driver:
         self.fill("Camera URL", f"http://10.0.2.2:{self.args.peer_port}")
         self.adb("shell", "input", "keyevent", "KEYCODE_BACK")
         self.tap("Connect")
-        self.wait_label("Capture photo", first_fullscreen=True)
-        self.tap("Capture photo")
+        self.tap("Capture photo", wait_for="Capture photo", first_fullscreen=True)
 
         def captured():
             state = self.peer()
@@ -959,41 +1077,22 @@ class Driver:
             "applied_end": DATE,
         }
         self.tap("More actions")
-        self.wait_label("Camera media")
-        self.tap("Camera media")
-        self.wait_label(f"Preview {self.filename}")
-        self.tap(f"Preview {self.filename}")
-        self.wait_label(f"Actions for {self.filename}")
-        preview = self.milestone("preview")
+        self.tap("Camera media", wait_for="Camera media")
+        self.tap(f"Preview {self.filename}", wait_for=f"Preview {self.filename}")
+        preview = self.milestone("preview", wait_for=f"Actions for {self.filename}")
         require(
             preview.has("Close media preview") and preview.has(f"Preview of {self.filename}"),
             "The exact captured JPEG preview has not been observed",
         )
         self.tap(f"Actions for {self.filename}")
         self.stage = "save-original-menu"
-        self.wait_label("Close sheet")
-        self.tap("Save to another folder", scroll=True)
+        self.tap("Save to another folder", wait_for="Close sheet", scroll=True)
         self.stage = "create-document"
-        activity = self.adb("shell", "dumpsys", "activity", "top")
-        require(
-            "android.intent.action.CREATE_DOCUMENT" in activity
-            and any(name in activity for name in (".picker.PickActivity", ".DocumentsActivity")),
-            "Platform CreateDocument activity cannot be established",
-        )
-        packages = [p for p in PROVIDER_PACKAGES if p + "/" in activity]
-        require(len(packages) == 1, "Platform document picker package is ambiguous")
-        picker = packages[0]
-        self.write("create-document-activity.txt", activity)
-        self.tap("Show roots", picker)
-        self.wait_label("Downloads", picker)
-        self.tap("Downloads", picker)
+        picker = self.wait_document_picker()
+        self.tap("Show roots", picker, wait_for="Show roots")
+        self.tap("Downloads", picker, wait_for="Downloads")
         tree = self.milestone("selected-downloads", package=picker)
-        require(tree.has("Downloads"), "Selected Downloads directory has no live breadcrumb")
-        edits = [n for n in tree.root.iter("node") if tree.eligible(n) and n.get("class") == "android.widget.EditText"]
-        require(
-            len(edits) == 1 and edits[0].get("text") == self.filename,
-            "CreateDocument filename differs from captured JPEG",
-        )
+        save_label = self.verify_download_selection(tree)
         gate = self.peer("/ccapi/test/capture-delivery/original-hold", {"item_id": self.filename}, post=True)
         self.gate_id = gate["gate_id"]
         require(re.fullmatch(r"[0-9a-f-]{36}", self.gate_id), "Invalid gate identity")
@@ -1005,12 +1104,9 @@ class Driver:
             "Frozen reference bytes do not match the armed original",
         )
         self.write("armed-original.json", gate)
-        picker_tree = self.snapshot(picker)[0]
-        save_labels = [label for label in ("Save", "SAVE") if picker_tree.has(label)]
-        require(len(save_labels) == 1, "Platform picker has no unique Save control")
         # Start conservatively before picker confirmation, never after observing an old prefix.
         self.hold_deadline = time.monotonic() + 120
-        self.tap(save_labels[0], picker)
+        self.tap(save_label, picker, verify=self.verify_download_selection)
         self.stage = "held-transfer"
 
         def holding():
@@ -1021,10 +1117,7 @@ class Driver:
             return validate_hold(state, self.gate_id, self.expected, self.original_baseline, item_id=self.filename)
 
         gate = self.budget.poll("one held original after prefix", holding, error=Failure)
-        self.wait_label(f"Downloading {self.filename}")
-        self.milestone("held-before-date")
-        self.start_recording()
-        self.tap("Media date range")
+        self.open_date_filter()
         self.wait_label("From (inclusive)")
         self.fill("From (inclusive)", DATE)
         self.fill("To (inclusive)", DATE)
@@ -1032,24 +1125,12 @@ class Driver:
         # Scroll only to reveal Apply; do not activate it until all witnesses exist.
         self.reveal_apply()
         tree = self.milestone("before-apply", ime_shown=True)
-        require(tree.has("Media date range"), "Date dialog is not observed before Apply")
-        tree.occlusion = ime_region(
-            self.adb("shell", "dumpsys", "input_method"),
-            self.adb("shell", "dumpsys", "window", "windows"),
-            self.screen,
-            shown=True,
-        )
+        self.verify_date_fields(tree)
         apply = tree.target("Apply")
         require(apply is not None, "Unique Apply target is unavailable immediately before Apply")
         tree.bounds(apply)
-        for label in ("From (inclusive)", "To (inclusive)"):
-            node = tree.target(label, editable=True)
-            require(
-                node is not None and tree.text(node) == DATE,
-                "Both date fields must be observed immediately before Apply",
-            )
         self.write("held-before-apply.json", self.held())
-        self.tap("Apply", require_ime_shown=True)
+        self.tap("Apply", require_ime_shown=True, verify=self.verify_date_fields)
         self.stage = "dismissal-while-held"
         self.wait_ime(shown=False, label=f"Media date: {DATE} to {DATE}")
         tree = self.milestone("after-apply", ime_shown=False)
@@ -1092,11 +1173,9 @@ class Driver:
             )
 
         self.write("finished-original.json", self.budget.poll("peer response finished", finished, error=Failure))
-        self.wait_label(f"Saved {self.filename}", error=Failure)
-        self.milestone("saved")
+        self.milestone("saved", wait_for=f"Saved {self.filename}", error=Failure)
         self.tap("Recent downloads")
-        self.wait_label("Completed", error=Failure)
-        tree = self.milestone("completed-history")
+        tree = self.milestone("completed-history", wait_for="Completed", error=Failure)
         for label in (self.filename, "Completed", "Destination: Selected file"):
             require(
                 len(tree.nodes(label)) == 1,
@@ -1146,9 +1225,8 @@ class Driver:
         # Same bounded scrolling as tap, but never issue the Apply tap here.
         previous = None
         for _ in range(4):
-            tree, xml, windows = self.snapshot()
+            tree, xml = self.touch_frame(APP, require_ime_shown=True)
             require(tree.has("Media date range"), "Date dialog no longer present")
-            tree.occlusion = ime_region(self.adb("shell", "dumpsys", "input_method"), windows, self.screen, shown=True)
             target = tree.target("Apply")
             if target is not None:
                 try:
@@ -1163,6 +1241,7 @@ class Driver:
             area = tree.bounds(nodes[0])
             span = area.bottom - area.top
             require(span >= 80, "No usable scroll region above IME")
+            self.check_deadline()
             self.adb(
                 "shell",
                 "input",

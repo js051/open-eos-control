@@ -45,6 +45,14 @@ def tree(*nodes, window=SCREEN, occlusion=None):
     return driver.Tree(ET.tostring(root, encoding="unicode"), driver.APP, window, occlusion)
 
 
+def picker_tree(*nodes, package="com.android.documentsui"):
+    root = ET.Element("hierarchy")
+    root.extend(nodes)
+    for n in root.iter("node"):
+        n.set("package", package)
+    return driver.Tree(ET.tostring(root, encoding="unicode"), package, SCREEN)
+
+
 def window_dump(*, ime=False, focus=driver.APP, frame="mFrame=", visible=True):
     shown = "true" if visible else "false"
     value = (
@@ -156,6 +164,25 @@ class FakeClock:
 
 
 class TreeTests(unittest.TestCase):
+    def test_downloads_drawer_excludes_toolbar_and_breadcrumb_and_rejects_duplicates(self):
+        for package in driver.PROVIDER_PACKAGES:
+            crumb = node("Downloads", **{"resource-id": package + ":id/breadcrumb_text", "clickable": "false"})
+            roots = node(**{"resource-id": package + ":id/roots_list", "clickable": "false"})
+            row = node(**{"class": "android.widget.LinearLayout"})
+            row.append(node("Downloads", **{"resource-id": "android:id/title", "clickable": "false"}))
+            roots.append(row)
+            drawer = picker_tree(crumb, node("Downloads"), roots, package=package)
+            self.assertEqual(drawer.target("Downloads").get("class"), "android.widget.LinearLayout")
+            self.assertFalse(drawer.downloads_selected())
+            roots.append(deepcopy(row))
+            with self.assertRaisesRegex(driver.NotExercised, "Ambiguous Downloads root"):
+                picker_tree(roots, package=package).target("Downloads")
+            folder = picker_tree(crumb, node("Downloads"), package=package)
+            self.assertTrue(folder.downloads_selected())
+            self.assertIsNone(folder.target("Downloads"))
+            self.assertFalse(picker_tree(node("Downloads"), package=package).downloads_selected())
+            self.assertFalse(picker_tree(crumb, deepcopy(crumb), package=package).downloads_selected())
+
     def test_unique_clickable_and_labeled_ancestor(self):
         parent = node("", **{"class": "android.widget.LinearLayout"})
         parent.append(node("Apply", clickable="false"))
@@ -634,6 +661,7 @@ class DriverTests(unittest.TestCase):
             ([args.adb, "-t", "123", "shell", "am", "start", "-W"], "adb shell am start"),
             ([args.adb, "-t", "123", "exec-out", "uiautomator", "dump", "/dev/tty"], "adb exec-out uiautomator dump"),
             ([args.adb, "-t", "123", "shell", "dumpsys", "window", "windows"], "adb shell dumpsys window"),
+            ([args.adb, "-t", "123", "shell", driver.IME_VISIBILITY_COMMAND], "adb shell IME visibility"),
             ([args.adb, "-s", args.serial, "shell", "input", "text", "private"], "adb shell input"),
             ([args.adb, "-s", args.serial, "private"], "adb"),
             ([args.apksigner, "verify", "private.apk"], "apksigner"),
@@ -655,7 +683,7 @@ class DriverTests(unittest.TestCase):
         subject.adb = Mock(return_value="mInputShown=true secret-editor-text")
         with self.assertRaisesRegex(driver.NotExercised, "window frame"):
             subject.tap("Save", picker)
-        subject.adb.assert_called_once_with("shell", "dumpsys", "input_method")
+        subject.adb.assert_called_once_with("shell", driver.IME_VISIBILITY_COMMAND)
         path = subject.output / "rejected-picker-geometry.json"
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {
             "expected_package": picker, "stage": "create-document", "windows": windows, "input_shown": ["true"],
@@ -675,6 +703,46 @@ class DriverTests(unittest.TestCase):
         self.subject.hold_deadline = 20
         with patch.object(driver.time, "monotonic", return_value=20), self.assertRaises(driver.Failure):
             self.subject.check_deadline()
+
+    def test_wait_document_picker_observes_only_its_own_create_action_without_input(self):
+        clock = FakeClock()
+        self.subject.budget = driver.Budget(30, clock=clock, pause=clock.sleep)
+        package = "com.google.android.documentsui"
+        opening = f"  ACTIVITY {package}/com.android.documentsui.picker.PickActivity pid=3\n"
+        previous = "  ACTIVITY other/.SomeActivity pid=1\n    act=android.intent.action.CREATE_DOCUMENT\n"
+        ready = opening + "    act=android.intent.action.CREATE_DOCUMENT typ=application/octet-stream"
+        self.subject.adb = Mock(side_effect=[previous, previous + opening, ready])
+        self.subject.write = Mock()
+        self.assertEqual(self.subject.wait_document_picker(), package)
+        reads = [c.args for c in self.subject.adb.call_args_list]
+        self.assertEqual(reads, [("shell", "dumpsys", "activity", "top")] * 3)
+        self.subject.write.assert_called_once_with("create-document-activity.txt", ready)
+        self.assertEqual(self.subject.budget.deadline, 40)
+
+    def test_document_picker_rejects_ambiguous_or_untrusted_owner(self):
+        ready = "ACTIVITY com.android.documentsui/.DocumentsActivity pid=3\nact=android.intent.action.CREATE_DOCUMENT\n"
+        for dump in (ready + ready, ready.replace("com.android.documentsui/", "other/")):
+            self.subject.adb = Mock(return_value=dump)
+            with self.assertRaises(driver.NotExercised):
+                self.subject.wait_document_picker()
+            self.subject.adb.assert_called_once_with("shell", "dumpsys", "activity", "top")
+
+    def test_date_filter_closes_only_matching_foreground_preview(self):
+        close = node("Close media preview")
+        for nodes, labels in (
+            ([], ["Media date range"]),
+            ([close, node(f"Preview of {FILENAME}")], ["Close media preview", "Media date range"]),
+        ):
+            self.subject.milestone = Mock(return_value=tree(*nodes))
+            self.subject.tap, self.subject.start_recording = Mock(), Mock()
+            self.subject.open_date_filter()
+            self.assertEqual([c.args[0] for c in self.subject.tap.call_args_list], labels)
+            self.subject.milestone.assert_called_once_with("held-before-date", wait_for=f"Downloading {FILENAME}")
+        self.subject.milestone = Mock(return_value=tree(close, node("Preview of other.jpg")))
+        self.subject.tap.reset_mock()
+        with self.assertRaisesRegex(driver.NotExercised, "Preview changed"):
+            self.subject.open_date_filter()
+        self.subject.tap.assert_not_called()
 
     def test_hold_deadline_exists_before_picker_save_can_start_original(self):
         initial = {
@@ -709,18 +777,141 @@ class DriverTests(unittest.TestCase):
         self.subject.downloads = Mock(return_value=[])
         self.subject.wait_label, self.subject.fill = Mock(), Mock()
         self.subject.adb = Mock(
-            return_value="android.intent.action.CREATE_DOCUMENT com.android.documentsui/.picker.PickActivity"
+            return_value="ACTIVITY com.android.documentsui/.picker.PickActivity pid=3\n"
+            "act=android.intent.action.CREATE_DOCUMENT"
         )
-        self.subject.snapshot = Mock(return_value=(tree(node("Save")), "", ""))
         self.subject.milestone = Mock(
             side_effect=[
                 tree(node("Close media preview"), node(f"Preview of {FILENAME}")),
-                tree(node("Downloads"), node(FILENAME, **{"class": "android.widget.EditText"})),
+                picker_tree(
+                    node("Downloads", **{"resource-id": "com.android.documentsui:id/breadcrumb_text"}),
+                    node(FILENAME, **{"class": "android.widget.EditText"}),
+                    node("Save"),
+                ),
             ]
         )
         with self.assertRaisesRegex(driver.Failure, "Stopped at first picker Save"):
             self.subject.journey()
         self.assertEqual([call.args[0] for call in self.subject.tap.call_args_list].count("Save"), 1)
+
+    def test_failed_ime_read_with_partial_flag_stops_before_touch(self):
+        self.subject.screen = SCREEN
+        self.subject.transport_id = "123"
+        self.subject.snapshot = Mock(return_value=(tree(node("Apply")), "", window_dump(ime=True)))
+        failed = SimpleNamespace(returncode=1, stdout=b" mInputShown=true\n", stderr=b"")
+        with (
+            patch.object(driver.subprocess, "run", return_value=failed) as command,
+            self.assertRaisesRegex(driver.NotExercised, "IME visibility"),
+        ):
+            self.subject.tap("Apply", require_ime_shown=True)
+        command.assert_called_once()
+        self.assertEqual(command.call_args.args[0][1:], ["-t", "123", "shell", driver.IME_VISIBILITY_COMMAND])
+
+    def test_slow_window_query_discards_expired_bounds_before_input(self):
+        clock = FakeClock()
+        self.subject.budget = driver.Budget(30, clock=clock, pause=clock.sleep)
+        self.subject.screen = SCREEN
+        samples = iter(("[20,20][220,120]", "[300,100][500,200]"))
+
+        def adb(*args):
+            if args[0] == "exec-out":
+                root = ET.Element("hierarchy")
+                root.append(node("Media date range", bounds=next(samples)))
+                return '<?xml version="1.0"?>' + ET.tostring(root, encoding="unicode")
+            if args[1] == "dumpsys":
+                if clock.now == 10:
+                    clock.sleep(5.01)
+                return window_dump()
+            return "mInputShown=false"
+
+        self.subject.adb = Mock(side_effect=adb)
+        with patch.object(driver.time, "monotonic", clock):
+            self.subject.tap("Media date range", wait_for="Media date range")
+        taps = [c.args for c in self.subject.adb.call_args_list if c.args[1] == "input"]
+        self.assertEqual(taps, [("shell", "input", "tap", "400", "150")])
+        self.assertEqual(self.subject.result["expired_touch_frames"], 1)
+
+    def test_second_expired_frame_missing_target_or_dismissed_ime_never_taps(self):
+        self.subject.screen = SCREEN
+        expired = tree(node("Apply"))
+        expired.observed_at -= 6
+        for replacement, shown, reason in (
+            (expired, True, "stale"),
+            (tree(node("Other")), True, "disappeared"),
+            (tree(node("Apply")), False, "IME disappeared"),
+        ):
+            with self.subTest(reason=reason):
+                clock = FakeClock()
+                self.subject.budget = driver.Budget(30, clock=clock, pause=clock.sleep)
+                self.subject.snapshot = Mock(side_effect=[
+                    (expired, "old", window_dump(ime=True)), (replacement, "new", window_dump(ime=shown))
+                ])
+                self.subject.adb = Mock(side_effect=["mInputShown=true", f"mInputShown={str(shown).lower()}"])
+                with self.assertRaisesRegex(driver.NotExercised, reason):
+                    self.subject.tap("Apply", wait_for="Apply", require_ime_shown=True)
+                self.assertEqual(self.subject.snapshot.call_count, 2)
+                for c in self.subject.adb.call_args_list:
+                    self.assertEqual(c.args, ("shell", driver.IME_VISIBILITY_COMMAND))
+
+    def test_save_rechecks_the_filename_and_directory_in_the_touch_frame(self):
+        self.subject.screen = SCREEN
+        package = "com.android.documentsui"
+        for folder, name in (("Downloads", "other.jpg"), ("Other", FILENAME)):
+            current = picker_tree(
+                node(folder, **{"resource-id": package + ":id/breadcrumb_text"}),
+                node(name, **{"class": "android.widget.EditText"}),
+                node("SAVE"),
+            )
+            self.subject.snapshot = Mock(return_value=(current, "", window_dump(focus=package)))
+            self.subject.adb = Mock(return_value="mInputShown=false")
+            with self.assertRaisesRegex(driver.NotExercised, "filename|breadcrumb"):
+                self.subject.tap("SAVE", package, verify=self.subject.verify_download_selection)
+            self.subject.adb.assert_called_once_with("shell", driver.IME_VISIBILITY_COMMAND)
+
+    def test_changed_date_field_before_apply_stops_with_keyboard_still_visible(self):
+        self.subject.screen = SCREEN
+        fields = [
+            node(value, **{"class": "android.widget.EditText", "hint": hint})
+            for hint, value in (("From (inclusive)", driver.DATE), ("To (inclusive)", "2000-01-02"))
+        ]
+        current = tree(node("Media date range"), *fields, node("Apply"))
+        self.subject.snapshot = Mock(return_value=(current, "", window_dump(ime=True)))
+        self.subject.adb = Mock(return_value="mInputShown=true")
+        with self.assertRaisesRegex(driver.NotExercised, "Both date fields"):
+            self.subject.tap("Apply", require_ime_shown=True, verify=self.subject.verify_date_fields)
+        self.subject.adb.assert_called_once_with("shell", driver.IME_VISIBILITY_COMMAND)
+
+    def test_incomplete_transition_read_uses_one_new_frame_and_taps_only_once(self):
+        self.subject.screen = SCREEN
+        root = ET.Element("hierarchy")
+        root.append(node("Save"))
+        good = '<?xml version="1.0"?>' + ET.tostring(root, encoding="unicode")
+        self.subject.adb = Mock(side_effect=["no window", good, window_dump(), "mInputShown=false", ""])
+        self.subject.tap("Save", wait_for="Save")
+        calls = [call.args for call in self.subject.adb.call_args_list]
+        self.assertEqual(calls.count(("exec-out", "uiautomator", "dump", "/dev/tty")), 2)
+        self.assertEqual([c for c in calls if c[:2] == ("shell", "input")], [("shell", "input", "tap", "120", "70")])
+        self.assertEqual(self.subject.result["incomplete_hierarchy_reads"], 1)
+
+    def test_incomplete_transition_reads_are_never_joined_or_replayed(self):
+        self.subject.screen = SCREEN
+        self.subject.adb = Mock(side_effect=['<?xml version="1.0"?><hierarchy>', "</hierarchy>"])
+        with self.assertRaisesRegex(driver.NotExercised, "no complete hierarchy"):
+            self.subject.tap("Save", wait_for="Save")
+        self.assertEqual(self.subject.adb.call_count, 2)
+        self.assertEqual(self.subject.result["incomplete_hierarchy_reads"], 2)
+        for command in self.subject.adb.call_args_list:
+            self.assertEqual(command.args, ("exec-out", "uiautomator", "dump", "/dev/tty"))
+
+    def test_waited_button_under_the_keyboard_cannot_be_tapped(self):
+        self.subject.screen = SCREEN
+        hidden = tree(node("Save", bounds="[0,1250][200,1350]"))
+        self.subject.snapshot = Mock(return_value=(hidden, "", window_dump(ime=True)))
+        self.subject.adb = Mock(return_value="mInputShown=true")
+        with self.assertRaises(driver.NotExercised):
+            self.subject.tap("Save", wait_for="Save")
+        self.subject.snapshot.assert_called_once()
+        self.subject.adb.assert_called_once_with("shell", driver.IME_VISIBILITY_COMMAND)
 
     def test_tap_cannot_ignore_unknown_ime_state(self):
         self.subject.screen = SCREEN
@@ -728,7 +919,7 @@ class DriverTests(unittest.TestCase):
         self.subject.adb = Mock(return_value="mShowRequested=true")
         with self.assertRaisesRegex(driver.NotExercised, "Unsupported input-method visibility"):
             self.subject.tap("Apply")
-        self.subject.adb.assert_called_once_with("shell", "dumpsys", "input_method")
+        self.subject.adb.assert_called_once_with("shell", driver.IME_VISIBILITY_COMMAND)
 
     def test_apply_does_not_touch_when_required_ime_disappears_or_is_unknown(self):
         self.subject.screen = SCREEN
@@ -738,7 +929,7 @@ class DriverTests(unittest.TestCase):
                 self.subject.adb = Mock(return_value=ime)
                 with self.assertRaises(driver.NotExercised):
                     self.subject.tap("Apply", require_ime_shown=True)
-                self.subject.adb.assert_called_once_with("shell", "dumpsys", "input_method")
+                self.subject.adb.assert_called_once_with("shell", driver.IME_VISIBILITY_COMMAND)
 
     def test_apply_touches_only_with_current_visible_ime_and_unoccluded_target(self):
         self.subject.screen = SCREEN
@@ -762,7 +953,9 @@ class DriverTests(unittest.TestCase):
             ]
         )
         ime_states = iter(("mInputShown=false", "mInputShown=true", "mInputShown=true"))
-        self.subject.adb = Mock(side_effect=lambda *args: next(ime_states) if args[-1] == "input_method" else "")
+        self.subject.adb = Mock(
+            side_effect=lambda *args: next(ime_states) if args[-1] == driver.IME_VISIBILITY_COMMAND else ""
+        )
         self.subject.fill("From (inclusive)", driver.DATE)
         self.assertEqual(self.subject.snapshot.call_count, 3)
         self.assertEqual(clock.now, 10.5)
@@ -795,7 +988,7 @@ class DriverTests(unittest.TestCase):
                 # The flag and visible window disagree throughout the transition.
                 self.subject.adb = Mock(
                     side_effect=lambda *args: (
-                        "mInputShown=false" if args[-1] == "input_method" else window_dump(ime=True)
+                        "mInputShown=false" if args[-1] == driver.IME_VISIBILITY_COMMAND else window_dump(ime=True)
                     )
                 )
                 with self.assertRaisesRegex(driver.Failure, "Timed out waiting for IME"):
@@ -818,6 +1011,22 @@ class DriverTests(unittest.TestCase):
                     self.subject.wait_ime(shown=False)
                 self.assertEqual(clock.now, 10)
                 self.assertEqual(self.subject.budget.deadline, 40)
+
+    def test_waited_milestone_records_the_frame_that_satisfied_the_condition(self):
+        clock = FakeClock()
+        self.subject.budget = driver.Budget(30, clock=clock, pause=clock.sleep)
+        self.subject.screen = SCREEN
+        expected = tree(node("Completed"))
+        self.subject.snapshot = Mock(side_effect=[
+            (tree(node("Still running")), "waiting", window_dump()),
+            (expected, "completed", window_dump()),
+        ])
+        self.subject.adb = Mock(return_value="mInputShown=false")
+        self.subject.command = Mock(return_value=png_bytes())
+        result = self.subject.milestone("history", wait_for="Completed", error=driver.Failure)
+        self.assertIs(result, expected)
+        self.assertEqual((self.subject.output / "history.xml").read_text(encoding="utf-8"), "completed")
+        self.assertEqual(self.subject.snapshot.call_count, 2)
 
     def test_milestone_saves_pixels_but_visual_review_stays_pending(self):
         self.subject.screen = SCREEN

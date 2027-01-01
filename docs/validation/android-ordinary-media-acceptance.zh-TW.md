@@ -37,6 +37,16 @@ python -m scripts.validation.android_normal_app_acceptance --source-commit $sha 
 
 API 36 新 AVD 的動畫設定可能回報 null。只在已確認名稱的專用 AVD 上，將 global 的 window_animation_scale、transition_animation_scale 和 animator_duration_scale 明確設為 1.0；不要改動日常手機。
 
+## API 36 進度（2027-01-01 UTC）
+
+受驗 App 來源 `f6aa58c41bf248087fc6e6e9b732d710cd08ecba`，一般 debug APK 0.13.0 (29)，SHA-256 `8b37affed9448a989ae2c054cee19d92c5cfb67eb83aa8257fedfcd25b164ebb`。這是本機合成相機的排錯紀錄，不是發行檔或真機驗收。
+
+- 原先單張詳細資料只展開到評分區，另存按鈕在可視範圍外。調整後從同一 JPEG 的預覽開啟操作面板，可直接另存。系統選檔器同時有多個 Downloads；只點抽屜內的根目錄，待抽屜關閉，再核對路徑和檔名。
+- 專用模擬器上以相同 APK 重新安裝排錯，確認系統選檔、原檔開始傳輸，以及關閉單張預覽後，相簿仍有該檔的下載狀態。開啟日期篩選前，座標已超過 5 秒的有效期，工具停止操作、撤銷合成傳輸；Downloads 未留下檔案。結果 **NOT EXERCISED**。當次工具 SHA-256 `30f49eba0d5b8afeddb2399178d8d815bfdb3ac524781addef026795951787bc`。
+- 後續只以留存畫面和宿主測試核對座標過期處理：從讀到階層開始計時，逾時捨棄整份取樣；在原操作期限內最多補讀一次，重新核對視窗、鍵盤和目標。點「儲存」前再核對路徑與檔名，點「套用」前再核對兩個日期。不重送拍攝、儲存或套用。
+
+下次在有餘裕的全新專用 AVD 上執行上方流程。待驗重點是鍵盤開啟時套用日期、篩掉該照片後傳輸仍在、放行後只有一次原檔請求、完成紀錄和指定文件的 URI 與內容一致。離線回放不代替這些觀察。
+
 ## 普通 APK 實跑（2026-11-29，台灣時間）
 
 Windows、API 36 x86_64、普通 debug APK 0.13.0 (29)，產品來源 1dc1658c；本機 SHA-256 為 e4294b582a84677411db456882321e7bc21352c61179b1eb8b8ace5cf4949ce7，不是公開安裝包。實際從連線頁接通合成 CCAPI 相機，單次拍照、打開相簿、預覽同一張 JPEG，再從該照片的操作清單捲動並開啟系統 CreateDocument。已觀察到系統 picker 的 activity 與 intent，尚未確認選到 Downloads 或寫入任何檔案。
