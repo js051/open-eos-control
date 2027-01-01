@@ -70,6 +70,16 @@ def window_dump(*, ime=False, focus=driver.APP, frame="mFrame=", visible=True):
     return value
 
 
+def transparent_keyboard():
+    return window_dump(ime=True).replace(
+        "mFrame=[0,1200][1080,1920]",
+        "mFrame=[0,100][1080,1920]\n"
+        "    mGivenContentInsets=[0,1100][0,0] mGivenVisibleInsets=[0,1100][0,0]\n"
+        "    mTouchableInsets=3 mGivenInsetsPending=false\n"
+        "    touchable region=SkRegion((0,1200,1080,1920))",
+    )
+
+
 def state(*, finished=False):
     timestamps = dict.fromkeys(
         (
@@ -296,6 +306,41 @@ class WindowTests(unittest.TestCase):
                 windows = window_dump(ime=True, frame=frame)
                 self.assertEqual(driver.focused_window(windows, driver.APP), SCREEN)
                 self.assertEqual(driver.ime_region("mInputShown=true", windows, SCREEN, shown=True), IME)
+
+    def test_ime_insets_and_touch_region_must_agree_before_using_transparent_area(self):
+        occlusion = driver.ime_region("mInputShown=true", transparent_keyboard(), SCREEN, shown=True)
+        self.assertEqual(occlusion, IME)
+        field = node(bounds="[85,1020][995,1190]", **{"class": "android.widget.EditText"})
+        field.append(node("To (inclusive)", clickable="false", bounds="[127,1060][393,1120]"))
+        apply = node("Apply", bounds="[800,1300][995,1400]")
+        scroll = node(scrollable="true", bounds="[32,110][1048,1500]")
+        scroll.extend((field, apply))
+        dialog = tree(scroll, occlusion=occlusion)
+        self.assertEqual(dialog.bounds(dialog.target("To (inclusive)", editable=True)).center, (540, 1105))
+        self.assertEqual(dialog.bounds(dialog.root[0]).bottom, IME.top)
+        with self.assertRaisesRegex(driver.NotExercised, "hidden by the IME"):
+            dialog.bounds(dialog.target("Apply"))
+
+    def test_ambiguous_or_unsettled_insets_keep_the_entire_ime_frame_blocked(self):
+        normal = transparent_keyboard()
+        region = "touchable region=SkRegion((0,1200,1080,1920))"
+        for dump in (
+            normal.replace("mGivenContentInsets", "missing"),
+            normal.replace("mGivenVisibleInsets=[0,1100]", "mGivenVisibleInsets=[0,900]"),
+            normal.replace("mGivenInsetsPending=false", "mGivenInsetsPending=true"),
+            normal.replace("mTouchableInsets=3", "mTouchableInsets=0"),
+            normal.replace("1100", "-100"),
+            normal.replace(region, ""),
+            normal.replace(region, region + "\n    " + region),
+            normal.replace(region, "touchable region=SkRegion((0,1100,1080,1920))"),
+            normal.replace(region, "touchable region=SkRegion((0,1200,1080,1920)(0,900,300,1200))"),
+            normal + "    mGivenVisibleInsets=[0,1100][0,0]\n",
+        ):
+            with self.subTest(windows=dump):
+                self.assertEqual(
+                    driver.ime_region("mInputShown=true", dump, SCREEN, shown=True),
+                    driver.Rect(0, 100, 1080, 1920),
+                )
 
     def test_last_window_ends_before_api36_system_alert_summary(self):
         summary = ("  Hiding System Alert Windows:\n"
