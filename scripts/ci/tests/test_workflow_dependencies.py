@@ -126,6 +126,25 @@ class WorkflowDependencyTests(unittest.TestCase):
     def test_android_pr_tracks_actual_unit_fixture_manifest(self):
         self.assert_covered(pr_paths("android"), android_fixtures("unitContractFixtures"))
 
+    def test_pr_exclusions_cannot_enable_android_for_unrelated_files(self):
+        source = (WORKFLOWS / "android.yml").read_text()
+        step = source.split("        id: changes\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("          predicate-quantifier: some-with-excludes\n", step)
+        patterns = pr_paths("android")
+        for path in ("README.md", "docs/feature-status.md", "scripts/validation/android_normal_app_acceptance.py"):
+            with self.subTest(path=path):
+                self.assertFalse(covers(patterns, path))
+        # App compilation depends on this module. Its tests run in the dedicated contract job.
+        module = "android/camera-import-contract/"
+        self.assert_covered(patterns, [
+            module + "build.gradle.kts",
+            module + "src/main/kotlin/dev/openeos/control/importing/CameraImportContract.kt",
+        ])
+        self.assertIn("!" + module + "src/test/**", patterns)
+        self.assert_covered(pr_paths("camera_import_contract"), [
+            module + "src/test/kotlin/dev/openeos/control/importing/CameraImportContractTest.kt",
+        ])
+
     def test_android_ui_tracks_only_its_actual_instrumentation_fixtures(self):
         patterns = pr_paths("android_ui")
         self.assert_covered(patterns, ["scripts/ci/run_android_device_health.py"])
