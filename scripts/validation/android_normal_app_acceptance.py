@@ -517,13 +517,32 @@ class Driver:
         else:
             path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
+    def command_label(self, args: list[str]) -> str:
+        # Do not log executable paths, device selectors, input text or URI arguments.
+        if args[0] != self.args.adb:
+            return {self.args.aapt: "aapt", self.args.apksigner: "apksigner"}.get(args[0], "tool")
+        op = args[3:] if len(args) > 1 and args[1] in ("-t", "-s") else args[1:]
+        for prefix in (
+            "shell am start", "shell dumpsys window", "shell dumpsys input_method",
+            "shell input", "shell pidof", "exec-out uiautomator dump", "exec-out screencap",
+            "exec-out cat", "install", "devices", "emu avd name",
+        ):
+            words = prefix.split()
+            if op[:len(words)] == words:
+                return f"adb {prefix}"
+        return "adb"
+
     def command(self, args: list[str], *, cap=8 * 1024 * 1024, timeout=COMMAND_SECONDS) -> bytes:
+        label = self.command_label(args)
+        limit = self.budget.remaining(timeout)
         try:
-            completed = subprocess.run(args, capture_output=True, timeout=self.budget.remaining(timeout), check=False)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise NotExercised(f"Command unavailable or exceeded its deadline: {args[:3]}") from exc
-        require(completed.returncode == 0, f"Command failed: {args[:3]}; exit={completed.returncode}")
-        require(len(completed.stdout) <= cap, "Command evidence exceeded bounded size")
+            completed = subprocess.run(args, capture_output=True, timeout=limit, check=False)
+        except subprocess.TimeoutExpired:
+            raise NotExercised(f"Command timed out after {limit:.1f}s: {label}") from None
+        except OSError:
+            raise NotExercised(f"Command unavailable: {label}") from None
+        require(completed.returncode == 0, f"Command failed: {label}; exit={completed.returncode}")
+        require(len(completed.stdout) <= cap, f"Command evidence exceeded bounded size: {label}")
         return completed.stdout
 
     def bind_target(self):

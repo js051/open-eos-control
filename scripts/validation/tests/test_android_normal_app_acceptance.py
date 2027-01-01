@@ -628,6 +628,24 @@ class DriverTests(unittest.TestCase):
                 with patch.object(driver.subprocess, "run", **kwargs), self.assertRaises(driver.NotExercised):
                     self.subject.command(["adb"], cap=4)
 
+    def test_command_failure_identifies_operation_without_private_arguments(self):
+        args = self.subject.args
+        cases = (
+            ([args.adb, "-t", "123", "shell", "am", "start", "-W"], "adb shell am start"),
+            ([args.adb, "-t", "123", "exec-out", "uiautomator", "dump", "/dev/tty"], "adb exec-out uiautomator dump"),
+            ([args.adb, "-t", "123", "shell", "dumpsys", "window", "windows"], "adb shell dumpsys window"),
+            ([args.adb, "-s", args.serial, "shell", "input", "text", "private"], "adb shell input"),
+            ([args.adb, "-s", args.serial, "private"], "adb"),
+            ([args.apksigner, "verify", "private.apk"], "apksigner"),
+        )
+        for command, label in cases:
+            with self.subTest(operation=label), patch.object(
+                driver.subprocess, "run", side_effect=subprocess.TimeoutExpired(command, 2)
+            ) as run, self.assertRaises(driver.NotExercised) as result:
+                self.subject.command(command, timeout=2)
+            run.assert_called_once()
+            self.assertEqual(str(result.exception), f"Command timed out after 2.0s: {label}")
+
     def test_picker_keeps_first_rejected_geometry_without_tapping_or_retaining_editor_text(self):
         picker = "com.android.documentsui"
         subject = self.subject
