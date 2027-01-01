@@ -46,7 +46,7 @@
 | 資料處理 | 在 App 內及商店連到[產品隱私頁](https://guzzzi.com/privacy/open-eos-control)。依候選實際行為核對相機與 Bridge 流量、HTTP 提醒、連線設定與系統備份、下載紀錄、原檔、分享授權、支援和可選網站讀取。清除紀錄不等於刪除照片。[平台帳號刪除](https://guzzzi.com/privacy#account-deletion)與不需帳號的相機控制分開。 |
 | 交接與作品 | [Serein 交接與 Guzzzi 作品](photography-workflow.zh-TW.md)是可選項；只用公開契約，不能依賴私人倉庫。接收端只拿到明選素材，不因回執刪相機檔案。若首包含公開作品，按[使用者內容政策](https://support.google.com/googleplay/android-developer/answer/9876937?hl=zh-Hant)確認檢舉內容、檢舉作者、封鎖及管理的實際路徑；無法提供時先排除相關入口及分享匯入路徑，保留本機參考圖。 |
 
-相機相容性摘要與一般求助是兩個動作。若首包提供技術摘要，先在本機明列預覽內容，另外確認分享對象與公開風險，讓使用者能取消；GitHub 草稿可能留在瀏覽紀錄。開啟外部頁面或分享選單均不算已送達。沒有後端案件編號也能完成第一輪私人求助。
+一般求助和分享相機技術摘要是兩個動作。支援、隱私與公開回饋入口不受工作坊開關限制，連結不帶草稿。技術摘要只在本機產生，先檢視、再由使用者在系統選單選擇分享對象；切換問題類別後要重新檢視。開啟網頁、叫出選單或取消都不算已送達。第一輪私人求助不需要另建工單服務。
 
 政策頁可開啟不代表 App 已接上，也不證明網站表單或審核已通過。由網站維護方處理公開政策和表單，Open EOS 負責入口、失敗退路及送出前的資料邊界。送審前照[應用程式內容](https://support.google.com/googleplay/android-developer/answer/9859455?hl=zh-Hant)、[使用者資料](https://support.google.com/googleplay/android-developer/answer/10144311?hl=zh-Hant)與[資料安全性](https://support.google.com/googleplay/android-developer/answer/10787469?hl=zh-Hant)逐項核對；準備實際截圖、非官方身分、支援語言、既有限制及存取指引。
 
