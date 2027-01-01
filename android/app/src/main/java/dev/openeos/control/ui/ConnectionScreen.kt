@@ -94,6 +94,7 @@ fun ConnectionScreen(state: CameraUiState, actions: CameraActions) {
                 ) {
                     Icon(painterResource(LucideR.drawable.lucide_ic_camera), null, tint = AppAccent, modifier = Modifier.size(44.dp))
                     Spacer(Modifier.weight(1f))
+                    CompatibilityReportAction(state, iconOnly = true)
                     ToolIconButton(
                         LucideR.drawable.lucide_ic_layers,
                         stringResource(R.string.photography_tools),
@@ -214,6 +215,7 @@ private fun CcapiConnectionControls(
     )
     state.connectionRecovery?.takeIf { it.target == ConnectionAttemptTarget.CCAPI }?.let {
         ConnectionRecoveryCard(it, actions.clearError)
+        CompatibilityReportAction(state)
     }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -276,6 +278,7 @@ private fun DesktopBridgeConnectionControls(state: CameraUiState, actions: Camer
     )
     state.connectionRecovery?.takeIf { it.target == ConnectionAttemptTarget.DESKTOP_BRIDGE }?.let {
         ConnectionRecoveryCard(it, actions.clearError)
+        CompatibilityReportAction(state)
     }
     Button(
         onClick = actions.scanDesktopBridge,
@@ -361,6 +364,7 @@ private fun UsbConnectionControls(state: CameraUiState, actions: CameraActions) 
     )
     state.connectionRecovery?.takeIf { it.target == ConnectionAttemptTarget.USB }?.let {
         ConnectionRecoveryCard(it, actions.clearError)
+        CompatibilityReportAction(state)
     }
     if (state.usbDiagnostics.devices.isEmpty()) {
         Text(

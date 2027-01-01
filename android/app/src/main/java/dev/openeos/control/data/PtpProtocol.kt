@@ -317,6 +317,8 @@ data class PtpDeviceInfo(
     val model: String,
     val deviceVersion: String,
     val serialNumber: String,
+    // Bound by the USB transport, not supplied by the GetDeviceInfo dataset.
+    val usbVendorId: Int? = null,
 ) {
     fun supports(operationCode: Int): Boolean = operationCode in operations
 }

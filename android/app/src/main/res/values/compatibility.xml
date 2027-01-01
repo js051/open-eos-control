@@ -1,0 +1,19 @@
+<resources>
+    <string name="support_and_privacy">Support and privacy</string>
+    <string name="support_private">Contact support privately</string>
+    <string name="support_email" translatable="false">support@guzzzi.com</string>
+    <string name="support_privacy">Privacy policy</string>
+    <string name="support_account_deletion">Guzzzi account deletion</string>
+    <string name="support_no_browser">Unable to open this page. Web address:</string>
+    <string name="compat_report">Report a camera issue</string>
+    <string name="compat_connection">Connection</string>
+    <string name="compat_shutter">Shutter</string>
+    <string name="compat_focus">Autofocus</string>
+    <string name="compat_connected">Camera connected</string>
+    <string name="compat_disconnected">No camera connected</string>
+    <string name="compat_preview">Support links do not send this summary. It contains app and camera details, not photos, serial numbers or network addresses.</string>
+    <string name="compat_show_details">Review technical details</string>
+    <string name="compat_hide_details">Hide technical details</string>
+    <string name="compat_share">Share summary</string>
+    <string name="compat_unavailable">Could not open this app. Try another sharing option.</string>
+</resources>

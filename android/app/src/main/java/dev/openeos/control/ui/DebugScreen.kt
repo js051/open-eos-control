@@ -78,6 +78,7 @@ fun DebugScreen(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
+            CompatibilityReportAction(state)
             DebugSection(stringResource(R.string.overview)) {
                 DebugValue(stringResource(R.string.camera_profile), state.capabilities?.profile?.modelName ?: unknown)
                 DebugValue(
@@ -408,16 +409,17 @@ fun DebugScreen(
     }
 }
 
+internal fun Context.diagnosticAppVersion(): String = runCatching {
+    packageManager.getPackageInfo(packageName, 0).versionName
+}.getOrNull() ?: "unknown"
+
 private fun diagnosticMetadata(
     context: Context,
     systemAutoRotationEnabled: Boolean,
     controlRotationDegrees: Float,
 ): DiagnosticReportMetadata {
-    val productVersion = runCatching {
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName
-    }.getOrNull() ?: "unknown"
     return DiagnosticReportMetadata(
-        productVersion = productVersion,
+        productVersion = context.diagnosticAppVersion(),
         systemAutoRotationEnabled = systemAutoRotationEnabled,
         controlRotationDegrees = controlRotationDegrees,
     )

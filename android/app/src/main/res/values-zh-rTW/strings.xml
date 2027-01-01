@@ -726,9 +726,9 @@
     <string name="workshop_open">探索 Serein 工作坊</string>
     <string name="workshop_help">產品說明</string>
     <string name="workshop_compatibility">相機相容性</string>
-    <string name="workshop_feedback">產品回饋</string>
+    <string name="workshop_feedback">公開回饋</string>
     <string name="workshop_discussion">產品討論</string>
-    <string name="workshop_issues">問題追蹤</string>
+    <string name="workshop_issues">瀏覽 GitHub 議題</string>
     <string name="workshop_releases">開發預覽版</string>
     <string name="workshop_notify">管理版本通知</string>
     <string name="workshop_services">Open EOS Control 支援</string>

@@ -12,16 +12,22 @@ private val WORK = Regex("""https://guzzzi[.]com/(workshop|community|feed)[?]pos
 private val MEMBER = Regex("""https://guzzzi[.]com/(workshop|community|feed)[?]member=($PROFILE)(&format=article)?""")
 
 internal enum class ProductPage {
-    WORKSHOP, PRODUCT_HELP, COMPATIBILITY, FEEDBACK, DISCUSSION, ISSUES, RELEASES, SUBSCRIPTIONS;
+    WORKSHOP, PRODUCT_HELP, COMPATIBILITY, SUPPORT, FEEDBACK, PRIVACY, ACCOUNT_DELETION,
+    DISCUSSION, ISSUES, RELEASES, SUBSCRIPTIONS;
 
     fun url(chinese: Boolean): String {
-        val product = WEB + (if (chinese) "" else "/en") + "/software/$PRODUCT?platform=android"
+        val site = if (chinese) WEB else "$WEB/en"
+        val product = "$site/software/$PRODUCT?platform=android"
         val github = "https://github.com/js051/$PRODUCT"
         return when (this) {
             WORKSHOP -> "$WEB/workshop"
             PRODUCT_HELP -> product
             COMPATIBILITY -> "$product#bp-validation"
+            SUPPORT -> "$site/contact?from=software%3A$PRODUCT&intent=support"
+            // The public directory has one route for both app languages.
             FEEDBACK -> "$WEB/feedback?product=$PRODUCT&platform=android"
+            PRIVACY -> "$site/privacy/$PRODUCT"
+            ACCOUNT_DELETION -> "$site/privacy#account-deletion"
             DISCUSSION -> "$WEB/community?content=software%3A$PRODUCT"
             ISSUES -> "$github/issues"
             RELEASES -> "$github/releases"

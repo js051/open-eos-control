@@ -976,9 +976,9 @@
     <string name="workshop_open">Explore Serein Workshop</string>
     <string name="workshop_help">Product guide</string>
     <string name="workshop_compatibility">Camera compatibility</string>
-    <string name="workshop_feedback">Product feedback</string>
+    <string name="workshop_feedback">Public feedback (Chinese)</string>
     <string name="workshop_discussion">Product discussion</string>
-    <string name="workshop_issues">Issue tracker</string>
+    <string name="workshop_issues">Browse GitHub issues</string>
     <string name="workshop_releases">Development previews</string>
     <string name="workshop_notify">Manage release notifications</string>
     <string name="workshop_services">Open EOS Control support</string>

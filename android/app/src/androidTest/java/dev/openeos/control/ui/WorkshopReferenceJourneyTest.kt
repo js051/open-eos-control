@@ -3,7 +3,9 @@ package dev.openeos.control.ui
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -24,6 +26,30 @@ import org.junit.Test
 
 class WorkshopReferenceJourneyTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun supportAndPrivacyDoNotRequireEitherIntegration() {
+        val ctx = compose.activity
+        val flow = PhotographyWorkflow(ctx.lifecycleScope).apply {
+            enableSerein(false)
+            enableGuzzzi(false)
+        }
+        compose.setContent {
+            MaterialTheme(colorScheme = OpenEosColorScheme) {
+                PhotographyTools(flow, CameraUiState(), connectionRecoveryTestActions(), false) {}
+            }
+        }
+        fun item(label: Int) = compose.onNodeWithText(ctx.getString(label))
+        item(R.string.workshop_open).assertDoesNotExist()
+        item(R.string.workshop_services).performScrollTo().performClick()
+        item(R.string.support_private).performScrollTo().assertIsDisplayed()
+        item(R.string.workshop_feedback).performScrollTo().assertIsDisplayed()
+        item(R.string.support_privacy).performScrollTo().assertIsDisplayed()
+        item(R.string.workshop_discussion).assertDoesNotExist()
+        item(R.string.workshop_notify).assertDoesNotExist()
+        compose.onNodeWithTag("photography-back").performClick()
+        item(R.string.workshop_services).performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { assertFalse(flow.serein || flow.guzzzi) }
+    }
 
     @Test fun previewRequiresConsentAndVersionChangesCannotRetargetARecipeOrImport() {
         val digest = "a".repeat(64)

@@ -868,6 +868,36 @@ class CanonEosPtpTest {
     }
 
     @Test
+    fun microsoftExtensionNeedsMatchingUsbVendorManufacturerAndEosModelBeforeOpcodeChecks() {
+        val operations = setOf(0x9114, 0x9115, 0x9116, 0x9110, 0x9153, 0x9128, 0x9129, 0x9154, 0x9160)
+        val info = deviceInfo(operations).copy(
+            vendorExtensionId = 6L, usbVendorId = CANON_USB_VENDOR_ID,
+            manufacturer = "Canon Inc.", model = "Canon EOS 5D Mark III",
+        )
+        assertTrue(CanonEosPtp.supportsLiveView(info))
+        assertTrue(CanonEosPtp.supportsRemoteRelease(info))
+        assertTrue(CanonEosPtp.supportsAutofocus(info))
+        assertFalse(CanonEosPtp.supportsTouchAutofocus(info))
+        assertTrue(CanonEosPtp.supportsLiveView(info.copy(model = "EOS 80D", manufacturer = "Canon")))
+        listOf(
+            info.copy(usbVendorId = null),
+            info.copy(usbVendorId = 0x1234),
+            info.copy(manufacturer = "Not Canon"),
+            info.copy(manufacturer = ""),
+            info.copy(model = "Canon PowerShot"),
+            info.copy(model = "Canon EOS"),
+            info.copy(vendorExtensionId = 0L),
+            info.copy(operations = operations - 0x9116),
+        ).forEach {
+            assertFalse(CanonEosPtp.supportsRemotePreparation(it))
+            assertFalse(CanonEosPtp.supportsLiveView(it))
+            assertFalse(CanonEosPtp.supportsRemoteRelease(it))
+        }
+        assertFalse(CanonEosPtp.supportsLiveView(info.copy(operations = operations - 0x9153)))
+        assertFalse(CanonEosPtp.supportsRemoteRelease(info.copy(operations = operations - 0x9129)))
+    }
+
+    @Test
     fun focusDriveValuesMatchCanonNearAndFarOneToThreeEncoding() {
         assertEquals(1L, CanonEosPtp.focusDriveAmount(FocusDriveDirection.NEAR, FocusDriveStep.SMALL))
         assertEquals(3L, CanonEosPtp.focusDriveAmount(FocusDriveDirection.NEAR, FocusDriveStep.LARGE))

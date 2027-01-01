@@ -1,0 +1,53 @@
+[
+  {
+    "name": "synthetic-usb-viewfinder-advertised-not-observed",
+    "valid": true,
+    "summary": {
+      "schema": "open-eos.compatibility/1", "platform": "android", "appVersion": "0.0.1",
+      "session": "CONNECTED", "model": "EOS 5D Mark III", "deviceVersion": "3-1.0.0",
+      "transport": "USB_PTP", "feature": "LIVE_VIEW", "offered": true, "observed": false,
+      "extension": "0x00000006", "remoteGate": "PREPARED",
+      "operations": ["0x9114", "0x9115", "0x9116", "0x9110", "0x9153"], "truncated": false
+    }
+  },
+  {
+    "name": "synthetic-bridge-camera-timeout",
+    "valid": true,
+    "summary": {
+      "schema": "open-eos.compatibility/1", "platform": "android", "session": "DISCONNECTED",
+      "feature": "CAMERA_IDENTITY", "attempt": "DESKTOP_BRIDGE", "failure": "TIMEOUT", "cameraViaBridge": true
+    }
+  },
+  {
+    "name": "synthetic-offline-preview",
+    "valid": true,
+    "summary": {
+      "schema": "open-eos.compatibility/1", "platform": "android", "session": "PREVIEW", "feature": "STILL_CAPTURE"
+    }
+  },
+  {
+    "name": "reject-extra-identifier",
+    "valid": false,
+    "summary": {
+      "schema": "open-eos.compatibility/1", "platform": "android", "session": "CONNECTED",
+      "feature": "LIVE_VIEW", "serial": "TEST-SERIAL-0001"
+    }
+  },
+  {
+    "name": "reject-stale-model-after-disconnect",
+    "valid": false,
+    "summary": {
+      "schema": "open-eos.compatibility/1", "platform": "android", "session": "DISCONNECTED",
+      "feature": "CAMERA_IDENTITY", "model": "EOS R6"
+    }
+  },
+  {
+    "name": "reject-unknown-usb-operation",
+    "valid": false,
+    "summary": {
+      "schema": "open-eos.compatibility/1", "platform": "android", "session": "CONNECTED",
+      "feature": "LIVE_VIEW", "transport": "USB_PTP", "extension": "0x00000006",
+      "remoteGate": "UNRECOGNIZED", "operations": ["0xFFFF"], "truncated": false
+    }
+  }
+]

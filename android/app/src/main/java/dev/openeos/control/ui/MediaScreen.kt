@@ -27,6 +27,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -937,6 +938,7 @@ private fun MediaMetadataSheet(
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = AppSurface,
         contentColor = AppText,
     ) {
@@ -955,6 +957,53 @@ private fun MediaMetadataSheet(
                 overflow = TextOverflow.Ellipsis,
             )
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = AppAccent)
+
+            if (downloadSupported) {
+                val downloadDescription = stringResource(R.string.download_media, item.name)
+                HorizontalDivider(color = AppSurfaceHigh)
+                TextButton(
+                    onClick = onDownload,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
+                        contentDescription = downloadDescription
+                    },
+                ) {
+                    Icon(
+                        painterResource(LucideR.drawable.lucide_ic_download),
+                        contentDescription = null,
+                        tint = AppText,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(stringResource(R.string.download_original), color = AppText)
+                }
+                TextButton(onClick = onSaveToFolder, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Icon(painterResource(LucideR.drawable.lucide_ic_folder), null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text(stringResource(R.string.media_save_to_folder))
+                }
+            }
+
+            if (sereinSupported) {
+                val openDescription = stringResource(R.string.open_media_in_serein, item.name)
+                TextButton(
+                    onClick = onOpenInSerein,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
+                        contentDescription = openDescription
+                    },
+                ) {
+                    Icon(
+                        painterResource(LucideR.drawable.lucide_ic_palette),
+                        contentDescription = null,
+                        tint = AppAccent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(stringResource(R.string.edit_in_serein), color = AppAccent)
+                }
+            }
+            if (downloadSupported || sereinSupported) HorizontalDivider(color = AppSurfaceHigh)
 
             MetadataSectionTitle(
                 title = stringResource(R.string.media_format),
@@ -1080,53 +1129,6 @@ private fun MediaMetadataSheet(
                             )
                         }
                     }
-                }
-            }
-
-            if (downloadSupported) {
-                val downloadDescription = stringResource(R.string.download_media, item.name)
-                HorizontalDivider(color = AppSurfaceHigh)
-                TextButton(
-                    onClick = onDownload,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().height(48.dp).semantics {
-                        contentDescription = downloadDescription
-                    },
-                ) {
-                    Icon(
-                        painterResource(LucideR.drawable.lucide_ic_download),
-                        contentDescription = null,
-                        tint = AppText,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    Text(stringResource(R.string.download_media, item.name), color = AppText)
-                }
-                TextButton(onClick = onSaveToFolder, enabled = !busy, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                    Icon(painterResource(LucideR.drawable.lucide_ic_folder), null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.size(8.dp))
-                    Text(stringResource(R.string.media_save_to_folder))
-                }
-            }
-
-            if (sereinSupported) {
-                val openDescription = stringResource(R.string.open_media_in_serein, item.name)
-                HorizontalDivider(color = AppSurfaceHigh)
-                TextButton(
-                    onClick = onOpenInSerein,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().height(48.dp).semantics {
-                        contentDescription = openDescription
-                    },
-                ) {
-                    Icon(
-                        painterResource(LucideR.drawable.lucide_ic_palette),
-                        contentDescription = null,
-                        tint = AppAccent,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    Text(stringResource(R.string.edit_in_serein), color = AppAccent)
                 }
             }
 
