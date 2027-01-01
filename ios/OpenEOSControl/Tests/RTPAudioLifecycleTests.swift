@@ -105,24 +105,43 @@ final class RTPAudioLifecycleTests: XCTestCase {
     func testBackgroundAndMonitoringPauseRequireExplicitEnableAfterResume() async throws {
         let f = try await AudioLifecycleFixture.make()
         defer { f.controller.retireDelivery() }
+
+        @MainActor
+        func assertMute(_ pause: @MainActor () -> Void) async throws {
+            let playing = try XCTUnwrap(f.deliveries.last)
+            guard case let .audioStatus(status) = playing.event, status.enabled, status.requested else {
+                XCTFail("Expected active audio before pause")
+                return
+            }
+            pause()
+            XCTAssertFalse(f.controller.accepts(playing), "Pause must revoke the old playback epoch immediately")
+            // A concurrent stop completion can supersede the mute publication before
+            // it reaches the consumer. Never read the previous epoch's last event.
+            await eventually { f.acceptedStatus != nil }
+            let muted = try XCTUnwrap(f.acceptedStatus)
+            XCTAssertFalse(muted.enabled)
+            XCTAssertFalse(muted.requested)
+        }
+
         f.controller.setAudioEnabled(true)
         f.submit()
         await eventually { f.output.count == 1 }
         f.output.completeDuringStop = true
-        f.controller.setApplicationActive(false)
-        XCTAssertFalse(f.status.enabled)
-        XCTAssertFalse(f.status.requested)
-        await eventually { !f.output.prepared && !f.status.retiringResources }
+        try await assertMute { f.controller.setApplicationActive(false) }
+        await eventually { !f.output.prepared && f.acceptedStatus?.retiringResources == false }
         f.controller.setApplicationActive(true)
-        XCTAssertFalse(f.status.requested)
+        let resumed = try XCTUnwrap(f.acceptedStatus)
+        XCTAssertFalse(resumed.enabled)
+        XCTAssertFalse(resumed.requested)
         f.submit()
         await Task.yield()
         XCTAssertEqual(f.output.count, 1)
         f.controller.setAudioEnabled(true)
-        f.controller.setRenderingEnabled(false)
-        XCTAssertFalse(f.status.requested)
+        try await assertMute { f.controller.setRenderingEnabled(false) }
         f.controller.setRenderingEnabled(true)
-        XCTAssertFalse(f.status.requested)
+        let monitoring = try XCTUnwrap(f.acceptedStatus)
+        XCTAssertFalse(monitoring.enabled)
+        XCTAssertFalse(monitoring.requested)
     }
 
     func testSameEpochRetirementSnapshotCannotOverwriteCompletedRetirement() async throws {
