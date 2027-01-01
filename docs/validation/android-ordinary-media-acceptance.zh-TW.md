@@ -45,7 +45,13 @@ API 36 新 AVD 的動畫設定可能回報 null。只在已確認名稱的專用
 - 專用模擬器上以相同 APK 重新安裝排錯，確認系統選檔、原檔開始傳輸，以及關閉單張預覽後，相簿仍有該檔的下載狀態。開啟日期篩選前，座標已超過 5 秒的有效期，工具停止操作、撤銷合成傳輸；Downloads 未留下檔案。結果 **NOT EXERCISED**。當次工具 SHA-256 `30f49eba0d5b8afeddb2399178d8d815bfdb3ac524781addef026795951787bc`。
 - 後續只以留存畫面和宿主測試核對座標過期處理：從讀到階層開始計時，逾時捨棄整份取樣；在原操作期限內最多補讀一次，重新核對視窗、鍵盤和目標。點「儲存」前再核對路徑與檔名，點「套用」前再核對兩個日期。不重送拍攝、儲存或套用。
 
-下次在有餘裕的全新專用 AVD 上執行上方流程。待驗重點是鍵盤開啟時套用日期、篩掉該照片後傳輸仍在、放行後只有一次原檔請求、完成紀錄和指定文件的 URI 與內容一致。離線回放不代替這些觀察。
+### #258：普通 APK 已開啟鍵盤，尚未套用日期
+
+以 [#258](https://github.com/js051/open-eos-control/pull/258) 的 `cf9736c8319f23a64b256d088a8155440d5a0111` 重新建置隔離 debug APK（SHA-256 `84b2a216b17dafc2fc5c11b60b81ad2401d416b10c204bc10abd19ba0e16bc85`），安裝後核對雜湊。全新 API 36、16 KB、411 dp、英文與一般動畫。合成相機拍攝一次、預覽、選擇 Downloads、傳輸中關閉預覽，均已走到。日期視窗開啟後第一欄輸入成功，第二欄尚未點擊。工具認為整個對話框被鍵盤遮住而停止，**NOT EXERCISED**。原檔傳輸取消時服務端只送出 93 / 17687 bytes，Downloads 為空。這不是保存成功或 App 崩潰的證據。
+
+同次取樣的截圖可見第二欄，真正被擋住的是「套用」。依 [Android 輸入法 Insets](https://developer.android.com/reference/android/inputmethodservice/InputMethodService.Insets) 和 [Android 16 WindowState](https://github.com/aosp-mirror/platform_frameworks_base/blob/android16-release/services/core/java/com/android/server/wm/WindowState.java#L3132-L3136)，可見範圍從輸入法視窗頂端算起，觸控區則已轉為顯示座標。工具只在單一、已穩定且貼齊底邊的全寬觸控區與內容、可見邊界都吻合時才排除透明區域；資訊不完整時仍以整個視窗避讓。
+
+離線回放時，視窗頂端 128 加上內距 1389 等於觸控區上緣 1517；第二欄下緣 1507 可操作，「套用」仍不可點。這些是該樣本的座標，不是工具常數。下次裝置驗收要核對第二欄輸入、在鍵盤仍開啟時捲到並點擊「套用」、篩掉該照片後傳輸仍在，且放行後只有一次原檔請求，完成紀錄、指定文件 URI 和完整內容相符。離線回放不代替裝置結果。
 
 ## 普通 APK 實跑（2026-11-29，台灣時間）
 

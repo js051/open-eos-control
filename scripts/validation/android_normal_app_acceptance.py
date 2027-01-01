@@ -224,6 +224,31 @@ def focused_window(dump: str, package: str) -> Rect:
     return window_frame(blocks[0])
 
 
+def ime_occlusion(block: str, screen: Rect) -> Rect:
+    # An IME can have a transparent, near-fullscreen window. Insets are window-relative;
+    # WindowState dumps its touchable region in display coordinates. Require agreement.
+    frame = window_frame(block)
+    full = frame.intersect(screen)
+    if frame != full or (frame.left, frame.right, frame.bottom) != (screen.left, screen.right, screen.bottom):
+        return full
+    content = re.findall(r"\bmGivenContentInsets=(\S*)", block)
+    if (
+        len(content) != 1
+        or re.findall(r"\bmGivenVisibleInsets=(\S*)", block) != content
+        or re.findall(r"\bmTouchableInsets=(\S*)", block) != ["3"]
+        or re.findall(r"\bmGivenInsetsPending=(\S*)", block) != ["false"]
+    ):
+        return full
+    inset = re.fullmatch(r"\[0,([0-9]{1,6})\]\[0,0\]", content[0])
+    if not inset:
+        return full
+    top = frame.top + int(inset[1])
+    expected = f"SkRegion(({frame.left},{top},{frame.right},{frame.bottom}))"
+    if top >= frame.bottom or re.findall(r"(?m)^[ \t]*touchable region=(.*)$", block) != [expected]:
+        return full
+    return Rect(frame.left, top, frame.right, frame.bottom)
+
+
 def ime_observation(ime: str, windows: str, screen: Rect) -> tuple[bool, Rect | None]:
     values = re.findall(r"\bmInputShown=(true|false)\b", ime)
     require(len(values) == 1, "Unsupported API-36 input-method visibility dump")
@@ -237,7 +262,7 @@ def ime_observation(ime: str, windows: str, screen: Rect) -> tuple[bool, Rect | 
             and re.search(r"\bmViewVisibility=0x[0-9a-f]+\b", block),
             "Unsupported API-36 IME window visibility dump",
         )
-    visible = [window_frame(b).intersect(screen) for b in blocks if visible_window(b)]
+    visible = [ime_occlusion(b, screen) for b in blocks if visible_window(b)]
     visible = [r for r in visible if r.valid]
     require(len(visible) <= 1, "Ambiguous visible IME windows")
     return values[0] == "true", visible[0] if visible else None
